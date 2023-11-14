@@ -145,13 +145,23 @@ export function withCredentialSetupLock<T>(
   });
 }
 
-/** Every reset link of the user, spent or not. Run under {@link lockCredentialSetup}. */
+/**
+ * Every reset link of the user, spent or not. Run under {@link lockCredentialSetup}.
+ * With `createdAtLte`, only links minted at or before that moment are deleted:
+ * a password change fences its cleanup at its write-lock grant so a link
+ * requested after the change began still works. Omit the option to delete all.
+ */
 export function deleteResetLinks(
   db: Pick<Prisma.TransactionClient, "verification">,
   userId: string,
+  options?: { createdAtLte?: Date },
 ) {
   return db.verification.deleteMany({
-    where: { value: userId, identifier: { startsWith: RESET_PASSWORD_IDENTIFIER_PREFIX } },
+    where: {
+      value: userId,
+      identifier: { startsWith: RESET_PASSWORD_IDENTIFIER_PREFIX },
+      ...(options?.createdAtLte === undefined ? {} : { createdAt: { lte: options.createdAtLte } }),
+    },
   });
 }
 

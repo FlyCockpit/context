@@ -10,6 +10,7 @@ vi.mock("@cockpit-context/db", () => ({ default: db }));
 
 const {
   passwordWriteLockHeld,
+  passwordWriteLockAcquiredAt,
   isResetPasswordWrite,
   serializePasswordWrite,
   withPasswordWriteLock,
@@ -132,5 +133,79 @@ describe("password writes", () => {
     await failed;
     await expect(queued).resolves.toBe("second");
     expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("stamps acquiredAt when the lock is granted, not while queued", async () => {
+    let acquired: Date | undefined;
+    const release = Promise.withResolvers<void>();
+    db.session.findFirst.mockResolvedValue({ id: "s" });
+    const session = async () => ({ user: { id: "u" }, session: { id: "s" } });
+    // Occupy the write lock, then queue a change behind it.
+    const first = withPasswordWriteLock(
+      "/change-password",
+      post("/change-password", {}),
+      () => release.promise.then(() => new Response()),
+      { getSession: session },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const beforeEnqueue = new Date();
+    const queued = withPasswordWriteLock(
+      "/change-password",
+      post("/change-password", {}),
+      async () => {
+        acquired = passwordWriteLockAcquiredAt();
+        expect(passwordWriteLockHeld()).toBe(true);
+        return new Response();
+      },
+      { getSession: session },
+    );
+    expect(passwordWriteLockAcquiredAt()).toBeUndefined();
+    release.resolve();
+    await first;
+    await queued;
+    expect(acquired).toBeInstanceOf(Date);
+    expect(acquired!.getTime()).toBeGreaterThanOrEqual(beforeEnqueue.getTime());
+    expect(acquired!.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("keeps acquiredAt readable after the write lapsed, even when run failed", async () => {
+    db.session.findFirst.mockResolvedValue({ id: "s" });
+    // A continuation of work spawned inside the lock, awaited after run
+    // returned and the lock lapsed: it still reads the grant time.
+    let late: Promise<Date | undefined> = Promise.resolve(undefined);
+    let held: Date | undefined;
+    const failing = withPasswordWriteLock(
+      "/change-password",
+      post("/change-password", {}),
+      async () => {
+        held = passwordWriteLockAcquiredAt();
+        late = Promise.resolve().then(() => passwordWriteLockAcquiredAt());
+        throw new Error("change failed");
+      },
+      { getSession: async () => ({ user: { id: "u" }, session: { id: "s" } }) },
+    );
+    await expect(failing).rejects.toThrow("change failed");
+    expect(held).toBeInstanceOf(Date);
+    expect(passwordWriteLockHeld()).toBe(false);
+    await expect(late).resolves.toBe(held);
+  });
+
+  it("stamps acquiredAt inside the ALS store only (nothing leaks between requests)", async () => {
+    db.session.findFirst.mockResolvedValue({ id: "s" });
+    const seen: (Date | undefined)[] = [];
+    await withPasswordWriteLock(
+      "/change-password",
+      post("/change-password", {}),
+      async () => {
+        seen.push(passwordWriteLockAcquiredAt());
+        expect(passwordWriteLockHeld()).toBe(true);
+        return new Response();
+      },
+      { getSession: async () => ({ user: { id: "u" }, session: { id: "s" } }) },
+    );
+    seen.push(passwordWriteLockAcquiredAt());
+    expect(seen[0]).toBeInstanceOf(Date);
+    expect(seen[1]).toBeUndefined();
+    expect(passwordWriteLockHeld()).toBe(false);
   });
 });
