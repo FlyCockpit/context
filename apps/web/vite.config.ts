@@ -233,7 +233,15 @@ export default defineConfig(({ mode }) => {
 
   return {
     envDir,
-    plugins: [tailwindcss(), tanstackStart(), react(), pwaPlugins, generateSWAfterClientBuild],
+    plugins: [
+      tailwindcss(),
+      // Colocated *.test.* files under routes/ are tests, not routes — the
+      // generated route tree must not import them.
+      tanstackStart({ router: { routeFileIgnorePattern: "\\.test\\." } }),
+      react(),
+      pwaPlugins,
+      generateSWAfterClientBuild,
+    ],
     define: {
       __APP_VERSION__: JSON.stringify(buildVersion),
     },

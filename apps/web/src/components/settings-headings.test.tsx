@@ -42,7 +42,9 @@ describe("settings headings", () => {
     expect(html.indexOf("<h1")).toBeLessThan(html.indexOf("data-outlet"));
   });
 
-  const pages = readdirSync(SETTINGS_DIR).filter((file) => file.endsWith(".tsx"));
+  const pages = readdirSync(SETTINGS_DIR).filter(
+    (file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx"),
+  );
 
   it.each(pages)("%s adds no level-1 heading of its own", (file) => {
     const source = readFileSync(path.join(SETTINGS_DIR, file), "utf8");

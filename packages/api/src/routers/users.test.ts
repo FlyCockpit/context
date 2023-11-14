@@ -680,7 +680,34 @@ describe("usersRouter", () => {
     });
 
     it("translates a duplicate-email error into a CONFLICT", async () => {
-      authApi.api.createUser.mockRejectedValue(new Error("User already exists"));
+      // Shape of better-auth's APIError: the code rides on `body.code`
+      // (ADMIN_ERROR_CODES.USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL, 1.7.9).
+      authApi.api.createUser.mockRejectedValue({
+        name: "APIError",
+        status: "BAD_REQUEST",
+        body: {
+          code: "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL",
+          message: "User already exists. Use another email.",
+        },
+      });
+
+      const client = createRouterClient(usersRouter, { context: buildContext() });
+      await expect(
+        client.invite({ email: "dup@example.com", name: "Dup", locale: "en-US" }),
+      ).rejects.toSatisfy((e: ORPCError) => {
+        expect(e.code).toBe("CONFLICT");
+        expect(e.message).toMatch(/already exists/i);
+        return true;
+      });
+      expect(sendEmailMock).not.toHaveBeenCalled();
+    });
+
+    it("also recognizes the older USER_ALREADY_EXISTS duplicate code", async () => {
+      authApi.api.createUser.mockRejectedValue({
+        name: "APIError",
+        status: "BAD_REQUEST",
+        body: { code: "USER_ALREADY_EXISTS", message: "User already exists" },
+      });
 
       const client = createRouterClient(usersRouter, { context: buildContext() });
       await expect(
@@ -689,13 +716,36 @@ describe("usersRouter", () => {
         expect(e.code).toBe("CONFLICT");
         return true;
       });
+    });
+
+    it("no longer infers a duplicate from message text alone (an unknown error is a 500)", async () => {
+      // A message match is not a code match: the old regex path would have
+      // answered CONFLICT here. Without better-auth's code the invite cannot
+      // know why creation failed, so it must not guess.
+      authApi.api.createUser.mockRejectedValue(new Error("User already exists"));
+
+      const client = createRouterClient(usersRouter, { context: buildContext() });
+      await expect(
+        client.invite({ email: "dup@example.com", name: "Dup", locale: "en-US" }),
+      ).rejects.toSatisfy((e: ORPCError) => {
+        expect(e.code).toBe("INTERNAL_SERVER_ERROR");
+        return true;
+      });
       expect(sendEmailMock).not.toHaveBeenCalled();
     });
 
     it("surfaces a clear error if auth configuration blocks account creation", async () => {
-      authApi.api.createUser.mockRejectedValue(
-        new Error("Sign-up is currently disabled. Contact an admin if you need access."),
-      );
+      // Thrown by public /sign-up/email only today; admin createUser never
+      // checks disableSignUp (better-auth 1.7.9) — the mapping stays so a
+      // future upstream change still reaches the admin UI.
+      authApi.api.createUser.mockRejectedValue({
+        name: "APIError",
+        status: "BAD_REQUEST",
+        body: {
+          code: "EMAIL_PASSWORD_SIGN_UP_DISABLED",
+          message: "Sign-up is currently disabled. Contact an admin if you need access.",
+        },
+      });
 
       const client = createRouterClient(usersRouter, { context: buildContext() });
       await expect(

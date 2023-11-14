@@ -225,10 +225,10 @@ describe("production access-log and bootstrap reminder wiring", () => {
   });
 
   it("supplies a read-only user existence check for the bootstrap reminder", async () => {
-    const bootStart = source.indexOf("await issueBootstrapTokenIfNeeded({");
-    const bootEnd = source.indexOf("\n  });", bootStart) + "\n  });".length;
+    const bootStart = source.indexOf("lifecycle.beforeListen(async () => {");
+    const bootEnd = source.indexOf("\n});", bootStart) + "\n});".length;
     if (bootStart < 0 || bootEnd <= bootStart) {
-      throw new Error("Bootstrap token initialization missing");
+      throw new Error("Bootstrap token before-listen hook missing");
     }
     let checkUsers: (() => Promise<boolean>) | undefined;
     const prisma = {
@@ -240,15 +240,25 @@ describe("production access-log and bootstrap reminder wiring", () => {
         return true;
       },
     );
-    await runInNewContext(`(async () => {\n${source.slice(bootStart, bootEnd)}\n})()`, {
-      ADMIN_EMAILS: new Set(["admin@example.test"]),
-      FORCE_SSO: false,
-      prisma,
-      issueBootstrapTokenIfNeeded,
-      console: { log: vi.fn(), warn: vi.fn() },
-    });
+    const syncPasswordPepper = vi.fn(async () => undefined);
+    const passwordPepper = "test-pepper";
+    await runInNewContext(
+      `const lifecycle={beforeListen:async(hook)=>{await hook();}};
+       (async () => {\n${source.slice(bootStart, bootEnd)}\n})()`,
+      {
+        ADMIN_EMAILS: new Set(["admin@example.test"]),
+        FORCE_SSO: false,
+        prisma,
+        issueBootstrapTokenIfNeeded,
+        syncPasswordPepper,
+        passwordPepper,
+        console: { log: vi.fn(), warn: vi.fn() },
+      },
+    );
     expect(checkUsers).toBeDefined();
     await expect(checkUsers?.()).resolves.toBe(false);
     expect(prisma.user.findFirst).toHaveBeenCalledExactlyOnceWith({ select: { id: true } });
+    // The pepper sync moved into the same hook so it also waits for Postgres.
+    expect(syncPasswordPepper).toHaveBeenCalledExactlyOnceWith(prisma, passwordPepper);
   });
 });

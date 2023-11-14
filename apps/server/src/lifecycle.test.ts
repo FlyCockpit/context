@@ -136,19 +136,72 @@ describe("createServerLifecycle", () => {
     expect(process.exit).toHaveBeenCalledWith(1);
   });
 
-  it("owns signals, checks Postgres, starts jobs before listening, and rejects re-entry", async () => {
+  it("runs before-listen hooks after Postgres and before heartbeat, jobs, and listening", async () => {
+    state.postgres.mockImplementation(async () => {
+      state.events.push("postgres-ping");
+      return 1;
+    });
     const { createServerLifecycle } = await import("./lifecycle");
     const lifecycle = createServerLifecycle();
+    lifecycle.beforeListen(() => {
+      state.events.push("before-listen");
+    });
     const listen = vi.fn(() => {
       state.events.push("listening");
       return { close: vi.fn(), closeIdleConnections: vi.fn() };
     });
     expect(lifecycle.jobsHealth()).toBe("stopped");
     await lifecycle.start(listen);
-    expect(state.postgres).toHaveBeenCalled();
-    expect(state.events).toEqual(["heartbeat-started", "jobs-started", "listening"]);
+    expect(state.events).toEqual([
+      "postgres-ping",
+      "before-listen",
+      "heartbeat-started",
+      "jobs-started",
+      "listening",
+    ]);
     expect(lifecycle.jobsHealth()).toBe("running");
     await expect(lifecycle.start(listen)).rejects.toThrow("already started");
+  });
+
+  it("fails startup without listening when a before-listen hook rejects", async () => {
+    const { createServerLifecycle } = await import("./lifecycle");
+    const lifecycle = createServerLifecycle();
+    lifecycle.beforeListen(async () => {
+      throw new Error("bootstrap failed");
+    });
+    const listen = vi.fn(() => ({ close: vi.fn(), closeIdleConnections: vi.fn() }));
+
+    await lifecycle.start(listen);
+
+    expect(listen).not.toHaveBeenCalled();
+    expect(state.heartbeat).not.toHaveBeenCalled();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(process.exit).toHaveBeenCalledWith(1);
+  });
+
+  it("rejects before-listen hook registration after startup is claimed", async () => {
+    let finish: (() => void) | undefined;
+    state.postgres.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { createServerLifecycle } = await import("./lifecycle");
+    const lifecycle = createServerLifecycle();
+    const starting = lifecycle.start(vi.fn());
+    await vi.waitFor(() => expect(state.postgres).toHaveBeenCalledOnce());
+
+    expect(() => lifecycle.beforeListen(() => {})).toThrow(/startup has begun/);
+    finish?.();
+    await starting;
+  });
+
+  it("rejects before-listen hook registration after startup is aborted", async () => {
+    const { createServerLifecycle } = await import("./lifecycle");
+    const lifecycle = createServerLifecycle();
+    listeners.get("SIGTERM")?.();
+    expect(() => lifecycle.beforeListen(() => {})).toThrow(/startup has begun or been cancelled/);
   });
 
   it.each(["SIGTERM", "SIGINT", "unhandledRejection"])(
@@ -421,6 +474,14 @@ describe("createServerLifecycle", () => {
     expect(source).toContain("lifecycle.isShuttingDown()");
     expect(source).toMatch(
       /readinessResponse\(\{\s*postgres,\s*jobs: lifecycle\.jobsHealth\(\),\s*commit: buildCommit,?\s*\}\)/,
+    );
+    // DB-touching startup work must live inside beforeListen so it runs after
+    // the Postgres ping, not at module top level while Postgres may still be
+    // waking up.
+    expect(source).toContain("lifecycle.beforeListen(");
+    expect(source).toContain("await syncPasswordPepper(prisma, passwordPepper);");
+    expect(source.indexOf("lifecycle.beforeListen(")).toBeLessThan(
+      source.indexOf("await lifecycle.start((onReady) =>"),
     );
     expect(source).not.toMatch(/redis/i);
   });

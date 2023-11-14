@@ -213,6 +213,29 @@ const USER_SELECT = {
   updatedAt: true,
 } as const;
 
+/**
+ * Better-Auth's `APIError` carries its machine code on `body.code`; some
+ * surfaces (or a wrapped/derived error) expose it flattened as `err.code`.
+ * packages/api does not depend on better-auth, so the shape is read
+ * structurally. Verified against better-auth 1.7.9: the admin `createUser`
+ * duplicate-email path throws `USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`, and
+ * `EMAIL_PASSWORD_SIGN_UP_DISABLED` is thrown only by public `/sign-up/email`
+ * — the admin endpoint never checks `disableSignUp`.
+ */
+function betterAuthErrorCode(err: unknown): string | undefined {
+  if (typeof err !== "object" || err === null) return undefined;
+  const body = (err as { body?: unknown }).body;
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    typeof (body as { code?: unknown }).code === "string"
+  ) {
+    return (body as { code: string }).code;
+  }
+  const code = (err as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
+}
+
 export const usersRouter = {
   list: adminOr404Procedure
     .input(
@@ -322,13 +345,19 @@ export const usersRouter = {
         userId = created.user.id;
         invalidateSignupAvailabilityCache();
       } catch (err) {
-        const message = err instanceof Error ? err.message : "Failed to invite user";
-        if (/already exists|already in use|duplicate/i.test(message)) {
+        // Match on Better-Auth's error CODE, not the human message: message
+        // wording is not a stable API (a newer better-auth release reworded
+        // "User already exists" once already, silently degrading these to 500s).
+        const code = betterAuthErrorCode(err);
+        if (code === "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL" || code === "USER_ALREADY_EXISTS") {
           throw new ORPCError("CONFLICT", {
             message: "A user with that email already exists.",
           });
         }
-        if (/sign-?up.*disabled|disabled.*sign-?up/i.test(message)) {
+        // admin createUser does not throw this today (only public
+        // /sign-up/email does, verified against better-auth 1.7.9); kept so a
+        // future upstream change is still translated for the admin UI.
+        if (code === "EMAIL_PASSWORD_SIGN_UP_DISABLED") {
           throw new ORPCError("BAD_REQUEST", {
             message:
               "Account creation is disabled by the auth configuration. Ask an admin to check the invite setup.",
