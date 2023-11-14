@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   DEADLINE_ABORT_REASON,
@@ -25,6 +25,47 @@ describe("resolveDeadlineAt", () => {
   it("ignores non-finite values rather than producing NaN deadlines", () => {
     expect(resolveDeadlineAt({ timeoutMs: Number.POSITIVE_INFINITY }, 1_000)).toBeNull();
     expect(resolveDeadlineAt({ timeoutMs: Number.NaN, deadlineAt: 2_000 }, 1_000)).toBe(2_000);
+  });
+
+  it("prefers a live source over a stale snapshot", () => {
+    let live: number | null = null;
+    expect(resolveDeadlineAt({ deadlineAtSource: () => live }, 1_000)).toBeNull();
+    live = 5_000;
+    expect(resolveDeadlineAt({ deadlineAtSource: () => live }, 1_000)).toBe(5_000);
+    expect(resolveDeadlineAt({ deadlineAt: 99_000, deadlineAtSource: () => live }, 1_000)).toBe(
+      5_000,
+    );
+  });
+});
+
+describe("startDeadline — a fallback armed mid-loop", () => {
+  it("stays inert until a deadline is adopted, then enforces it", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const handle = startDeadline({ deadlineAtSource: () => null }, controller);
+      expect(handle.deadlineAt).toBeNull();
+
+      handle.armAt(Date.now() + 60_000);
+      expect(handle.deadlineAt).toBe(Date.now() + 60_000);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(controller.signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(controller.signal.aborted).toBe(true);
+      expect(isDeadlineAbort(controller.signal.reason)).toBe(true);
+      handle.cancel();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never moves a deadline later than the one already armed", () => {
+    const controller = new AbortController();
+    const handle = startDeadline({ timeoutMs: 30_000 }, controller);
+    const armed = handle.deadlineAt;
+    handle.armAt(Date.now() + 600_000);
+    expect(handle.deadlineAt).toBe(armed);
+    handle.cancel();
   });
 });
 

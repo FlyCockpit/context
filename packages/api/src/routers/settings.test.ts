@@ -58,7 +58,7 @@ const DEFAULT_LIMITS = {
   COCKPIT_CONTEXT_MAX_ITERATIONS: null,
   COCKPIT_CONTEXT_MAX_RUN_COST_USD: 5,
   COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS: null,
-  COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS: 600,
+  COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS: null,
   COCKPIT_CONTEXT_MODEL_STALL_SECONDS: 90,
   COCKPIT_CONTEXT_MAX_PARALLEL_HELPERS: 5,
   COCKPIT_CONTEXT_MAX_HELPERS: 10,
@@ -205,7 +205,7 @@ describe("settingsRouter", () => {
           maxIterations: 42,
           maxRunCostUsd: 5,
           ephemeralMaxIterations: null,
-          runTimeoutSeconds: 600,
+          runTimeoutSeconds: null,
           modelStallSeconds: 90,
           maxParallelHelpers: 4,
           maxHelpers: 10,
@@ -231,6 +231,17 @@ describe("settingsRouter", () => {
             checkedAt: "2026-10-26T09:00:00.000Z",
           },
         },
+      });
+    });
+
+    // The unset case (runTimeoutSeconds: null) is the full-equality test above;
+    // the env schema turns a configured 0 into that same null
+    // (packages/env/src/vars/server.test.ts).
+    it("reports an explicit run timeout in seconds", async () => {
+      Object.assign(mockEnv, { COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS: 3600 });
+      const client = createRouterClient(settingsRouter, { context: admin() });
+      await expect(client.runtimeConfig()).resolves.toMatchObject({
+        limits: { runTimeoutSeconds: 3600 },
       });
     });
 

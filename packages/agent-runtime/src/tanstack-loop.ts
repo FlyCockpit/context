@@ -295,6 +295,15 @@ export const executeTanstackLoop = async (
 
     // Each chat() call runs one model turn so the loop can steer and prune between dispatches.
     for (let iteration = 0; iteration < iterationCap; iteration += 1) {
+      // The source is the contract for a fallback armed while the loop runs (the
+      // unpriced run's 600 s cap, armed by the master's or a helper's first
+      // unpriced dispatch — a helper's `delegate_explore` executes inside the
+      // master's in-flight dispatch). Read it before every dispatch, as
+      // `AgentLoopOptions.deadlineAtSource` promises, so the expiry check below
+      // sees the freshest deadline and the next dispatch can never start past
+      // an arm that landed inside the previous one.
+      const pendingDeadline = options.deadlineAtSource?.() ?? null;
+      if (pendingDeadline !== null) deadline.armAt(pendingDeadline);
       if (deadline.expired()) {
         timedOut = true;
         break;
@@ -520,6 +529,12 @@ export const executeTanstackLoop = async (
       }
       await settleDispatchUsage();
       if (fatalError) throw fatalError;
+      // A fallback deadline armed by the dispatch that just settled (an
+      // unpriced run's 600 s cap) is adopted here: the timer then enforces it
+      // like a start-time one, including mid-stream. The top-of-loop read above
+      // catches arms from tool execution within that dispatch (a helper).
+      const liveDeadline = options.deadlineAtSource?.() ?? null;
+      if (liveDeadline !== null) deadline.armAt(liveDeadline);
 
       currentMessages = fromUIMessages(processor.getMessages());
 

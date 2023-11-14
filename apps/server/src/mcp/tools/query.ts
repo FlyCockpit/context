@@ -203,6 +203,12 @@ export async function querySpend(ownerId: string, runId: string): Promise<QueryS
 
 /** Slack past the run timeout before a run's reuse watcher gives up on it. */
 const REUSE_SETTLE_SLACK_MS = 10 * 60_000;
+/**
+ * One wait round when no explicit run timeout sizes it — a priced run's
+ * settle round re-arms every round while the run stays live, so this bounds
+ * only one wait, never the run itself.
+ */
+const DEFAULT_SETTLE_ROUND_MS = 600_000;
 
 /**
  * Everything the investigation reads that decides its answer, resolved now:
@@ -268,13 +274,16 @@ export async function settleRun(
   engine: Pick<RunEngine, "waitForRun">,
   ownerId: string,
   runId: string,
-  roundMs = env.COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS * 1_000 + REUSE_SETTLE_SLACK_MS,
+  roundMs = (loadRunConfig().runTimeoutMs ?? DEFAULT_SETTLE_ROUND_MS) + REUSE_SETTLE_SLACK_MS,
   now: () => number = Date.now,
 ): Promise<RunSnapshot> {
   for (;;) {
     const began = now();
     const snapshot = await engine.waitForRun({ ownerId, runId, timeoutMs: roundMs });
     if (TERMINAL.has(snapshot.status)) return snapshot;
+    // A round that ran out its full wait re-arms: an identical question joins
+    // an investigation for as long as it stays live, however long that is
+    // (the round itself never limits the run).
     if (now() - began < roundMs) return snapshot;
   }
 }

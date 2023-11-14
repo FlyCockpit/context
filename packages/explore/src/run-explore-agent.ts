@@ -40,8 +40,14 @@ import { sumUsage, UsageMeter, ZERO_USAGE } from "./usage";
 /** Master dispatch budget (COCKPIT_CONTEXT_MAX_ITERATIONS default). */
 export const DEFAULT_MAX_ITERATIONS = null;
 export const DEFAULT_MAX_RUN_COST_USD = 5;
-/** Master wall-clock budget (COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS default, in ms). */
+/**
+ * Master wall-clock budget when the spending limit cannot meter
+ * (COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS unset and the provider reports no
+ * prices, or COCKPIT_CONTEXT_MAX_RUN_COST_USD is 0), in ms.
+ */
 export const DEFAULT_RUN_TIMEOUT_MS = 600_000;
+/** The synthesis turn's own cap when no run-wide limit gives it one (ms). */
+const DEFAULT_SYNTHESIS_TIMEOUT_MS = 90_000;
 /** Inline budget for the combined helper reports the master reads. */
 const DELEGATE_MAX_RESULT_CHARS = 24_000;
 /** Room kept for the budget notes ahead of the fenced reports. */
@@ -60,25 +66,58 @@ export const FORCE_FINAL_MESSAGE_ID = "explore-force-final";
 
 export type ExploreBudgets = {
   maxIterations: number | null;
-  timeoutMs: number;
+  /** `null` = no time limit: the run ends when it finishes or hits its budget. */
+  timeoutMs: number | null;
   helperMaxIterations: number | null;
-  helperTimeoutMs: number;
-  synthesisTimeoutMs: number;
+  /** `null` = a helper is unbounded in time (it still never outlives the master's deadline). */
+  helperTimeoutMs: number | null;
+  synthesisTimeoutMs: number | null;
   summaryMaxIterations: number | null;
-  summaryTimeoutMs: number;
+  summaryTimeoutMs: number | null;
 };
 
 /**
  * Derive the helper, synthesis and summary budgets from the master's.
  *
- * Only an explicit step limit scales to helpers and summaries. The 600 s
- * default gives helpers and synthesis 90 s each and summaries 300 s.
+ * Only an explicit step limit scales to helpers and summaries, and only an
+ * explicit wall-clock limit caps helpers: with `timeoutMs` unset (no default
+ * time limit) a priced investigation leaves helpers and synthesis unbounded in
+ * time, and only the unpriced fallback (armed by the first dispatch the
+ * provider answered without a price, or up front when the spending limit is
+ * off) keeps the 600 s cap — the synthesis' 90 s of that budget is its own.
+ *
+ * Summaries are different: a checkout summary is a bounded background job
+ * (`checkout.summarize`), never an open-ended investigation, so it keeps a
+ * finite wall-clock cap whatever the run's — half of an explicit run timeout
+ * (at least 10 s), else the old 600 s default's 300 s share.
  */
 export function deriveExploreBudgets(
-  base: { maxIterations?: number | null; timeoutMs?: number } = {},
+  base: { maxIterations?: number | null; timeoutMs?: number | null } = {},
 ): ExploreBudgets {
   const maxIterations = base.maxIterations ?? DEFAULT_MAX_ITERATIONS;
-  const timeoutMs = base.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
+  const timeoutMs = base.timeoutMs ?? null;
+  // The summary's own cap, finite whatever the run's (see the doc comment).
+  const summaryTimeoutMs = Math.max(
+    10_000,
+    Math.min(DEFAULT_RUN_TIMEOUT_MS, Math.round((timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS) * 0.5)),
+  );
+  if (timeoutMs === null) {
+    return {
+      maxIterations,
+      timeoutMs: null,
+      helperMaxIterations:
+        maxIterations === null
+          ? null
+          : Math.min(maxIterations, Math.max(2, Math.round(maxIterations * 0.06))),
+      helperTimeoutMs: null,
+      synthesisTimeoutMs: DEFAULT_SYNTHESIS_TIMEOUT_MS,
+      summaryMaxIterations:
+        maxIterations === null
+          ? null
+          : Math.min(maxIterations, Math.max(5, Math.round(maxIterations * 0.3))),
+      summaryTimeoutMs,
+    };
+  }
   return {
     maxIterations,
     timeoutMs,
@@ -87,12 +126,12 @@ export function deriveExploreBudgets(
         ? null
         : Math.min(maxIterations, Math.max(2, Math.round(maxIterations * 0.06))),
     helperTimeoutMs: Math.max(10_000, Math.round(timeoutMs * 0.15)),
-    synthesisTimeoutMs: Math.min(timeoutMs, 90_000),
+    synthesisTimeoutMs: Math.min(timeoutMs, DEFAULT_SYNTHESIS_TIMEOUT_MS),
     summaryMaxIterations:
       maxIterations === null
         ? null
         : Math.min(maxIterations, Math.max(5, Math.round(maxIterations * 0.3))),
-    summaryTimeoutMs: Math.max(10_000, Math.round(timeoutMs * 0.5)),
+    summaryTimeoutMs,
   };
 }
 
@@ -171,12 +210,12 @@ export type ExploreAgentOptions = {
   stallTimeoutMs?: number;
 
   maxIterations?: number | null;
-  timeoutMs?: number;
+  timeoutMs?: number | null;
   /** Per-investigation billed USD, shared with helpers. Zero disables it. */
   maxRunCostUsd?: number;
   helperMaxIterations?: number | null;
-  helperTimeoutMs?: number;
-  synthesisTimeoutMs?: number;
+  helperTimeoutMs?: number | null;
+  synthesisTimeoutMs?: number | null;
   abortSignal?: AbortSignal;
 
   /** Add synthesis after a step, loop or time stop. Spending stops always use any reserve. */
@@ -291,9 +330,23 @@ type InvestigationParams = {
   synthesisPrompt: string;
   messages: AgentMessage[];
   maxIterations: number | null;
-  timeoutMs: number;
-  deadlineAt?: number;
-  synthesisTimeoutMs: number;
+  timeoutMs: number | null;
+  deadlineAt?: number | null;
+  /**
+   * Called when a dispatch the provider answered reports no cost: the hook
+   * that may arm the wall-clock fallback (a run whose spending limit cannot
+   * meter). Its errors are the meter's.
+   */
+  onUnpricedCall?: () => void;
+  /**
+   * The fallback deadline once armed (epoch ms), else `null`. The loop reads
+   * it before every dispatch so a deadline armed mid-flight is enforced like
+   * a start-time one — by the loop's own abort plumbing, so the synthesis
+   * turn that follows a deadline stop is never handed an already-aborted
+   * signal.
+   */
+  unpricedDeadline?: () => number | null;
+  synthesisTimeoutMs: number | null;
   abortSignal?: AbortSignal;
   forceFinalAnswer: boolean;
   resultStore?: ResultStore;
@@ -360,7 +413,14 @@ class TurnRelay {
 
 async function runInvestigation(params: InvestigationParams): Promise<InvestigationOutcome> {
   const relay = new TurnRelay(params.onTurn);
-  const meter = new UsageMeter(params.onUsage);
+  const meter = new UsageMeter((usage) => {
+    // A dispatch the provider answered without a price — no prices for the
+    // model, or usage that never arrived — is one the spending limit cannot
+    // meter. Priced models report `costUsd: 0` for a free call, so only a
+    // missing cost means "unknown".
+    if (usage.costUsd === undefined) params.onUnpricedCall?.();
+    params.onUsage?.(usage);
+  });
 
   const loopOptions: AgentLoopOptions = {
     model: params.model,
@@ -371,6 +431,7 @@ async function runInvestigation(params: InvestigationParams): Promise<Investigat
     budget: params.budget,
     timeoutMs: params.timeoutMs,
     deadlineAt: params.deadlineAt,
+    ...(params.unpricedDeadline ? { deadlineAtSource: params.unpricedDeadline } : {}),
     abortSignal: params.abortSignal,
     resultStore: params.resultStore,
     cacheKey: params.cacheKey,
@@ -429,6 +490,19 @@ async function runInvestigation(params: InvestigationParams): Promise<Investigat
       timeoutMs: params.synthesisTimeoutMs,
       // Ephemeral investigations have a hard time ceiling, synthesis included.
       ...(!params.forceFinalAnswer ? { deadlineAt: params.deadlineAt } : {}),
+      // The unpriced fallback caps the synthesis turn as well — while it is
+      // still in the future. Once it has fired (the master stopped at it), the
+      // synthesis runs under its own `synthesisTimeoutMs` instead: an
+      // already-expired deadline would end the turn before its first dispatch
+      // and lose the answer it exists to write.
+      ...(params.unpricedDeadline
+        ? {
+            deadlineAtSource: () => {
+              const at = params.unpricedDeadline?.() ?? null;
+              return at !== null && at > Date.now() ? at : null;
+            },
+          }
+        : {}),
       abortSignal: params.abortSignal,
       onTurn: relay.hook,
       onMessagesChange: params.onMessagesChange,
@@ -490,7 +564,32 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
   const { helperMaxIterations = budgets.helperMaxIterations } = options;
   const helperTimeoutMs = options.helperTimeoutMs ?? budgets.helperTimeoutMs;
   const synthesisTimeoutMs = options.synthesisTimeoutMs ?? budgets.synthesisTimeoutMs;
-  const deadlineAt = Date.now() + budgets.timeoutMs;
+  const startedAt = Date.now();
+  // No deadline without an explicit time limit; the per-loop `timeoutMs` (or
+  // the engine's unpriced fallback, which passes one) is what bounds the run.
+  const deadlineAt = budgets.timeoutMs === null ? null : startedAt + budgets.timeoutMs;
+  /**
+   * The unpriced fallback's absolute deadline once armed (epoch ms), else
+   * `undefined`. Anchored to the run's start, so however late it is armed —
+   * the first dispatch the provider answered without a price, from the master
+   * or a helper — the whole investigation shares one cap.
+   */
+  let unpricedDeadlineAt: number | undefined;
+  if (budget === undefined) {
+    // The spending limit is off (`maxRunCostUsd` is 0): nothing else ends the
+    // run, so the fallback applies from the start.
+    unpricedDeadlineAt = startedAt + DEFAULT_RUN_TIMEOUT_MS;
+  }
+  // With an explicit time limit the fallback never applies: the limit bounds
+  // the run on its own, priced or not.
+  const armUnpricedDeadline =
+    budgets.timeoutMs === null
+      ? () => {
+          unpricedDeadlineAt ??= startedAt + DEFAULT_RUN_TIMEOUT_MS;
+        }
+      : undefined;
+  const unpricedDeadline =
+    budgets.timeoutMs === null ? () => unpricedDeadlineAt ?? null : undefined;
   const helperLimits = resolveHelperLimits(options);
 
   const map = await resolveMap(options);
@@ -586,7 +685,14 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
         timeoutMs: helperTimeoutMs,
         // Never outlive the master's own deadline.
         deadlineAt,
-        synthesisTimeoutMs: Math.min(synthesisTimeoutMs, helperTimeoutMs),
+        // The unpriced fallback is shared: a helper's own unpriced dispatch
+        // arms it too, and once armed it caps the helper like the master.
+        ...(unpricedDeadline ? { unpricedDeadline } : {}),
+        ...(armUnpricedDeadline ? { onUnpricedCall: armUnpricedDeadline } : {}),
+        synthesisTimeoutMs:
+          synthesisTimeoutMs === null
+            ? helperTimeoutMs
+            : Math.min(synthesisTimeoutMs, helperTimeoutMs ?? synthesisTimeoutMs),
         // The tool's signal fires on the master's deadline or cancel.
         abortSignal: signal,
         forceFinalAnswer: true,
@@ -701,6 +807,15 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
       maxIterations: budgets.maxIterations,
       timeoutMs: budgets.timeoutMs,
       synthesisTimeoutMs,
+      // When the spending limit cannot meter the run and no explicit time
+      // limit was set, fall back to a 600 s wall-clock cap from the run's
+      // start so the run still ends — with a synthesis turn from what it
+      // found. Two ways it cannot meter: it is off (`maxRunCostUsd` is 0,
+      // armed before the first dispatch), or a dispatch the provider answered
+      // reports no price (armed then, by the master or a helper). A `$0` cost
+      // is a price, so a free model never arms it.
+      ...(armUnpricedDeadline ? { onUnpricedCall: armUnpricedDeadline } : {}),
+      ...(unpricedDeadline ? { unpricedDeadline } : {}),
       abortSignal: options.abortSignal,
       forceFinalAnswer,
       resultStore: options.resultStore,

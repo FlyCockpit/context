@@ -119,8 +119,289 @@ describe("runExploreAgent", () => {
     expect(options.systemPrompt).toContain("<<<UNTRUSTED_WEB_CONTENT_START>>>");
     expect(options.tools.some((tool) => tool.name === "delegate_explore")).toBe(true);
     expect(options.maxIterations).toBe(DEFAULT_MAX_ITERATIONS);
-    expect(options.timeoutMs).toBe(DEFAULT_RUN_TIMEOUT_MS);
+    // No default time limit: a run ends when it finishes or hits its budget.
+    expect(options.timeoutMs).toBeNull();
     expect(result.map?.rootName).toBe("sample-pkg");
+  });
+
+  it("passes an unset timeout through: no limit, no deadline, helper unbounded", async () => {
+    const result = await runExploreAgent({
+      ...base,
+      question: "q",
+      repoMap: false,
+      allowDelegation: false,
+      forceFinalAnswer: false,
+      timeoutMs: null,
+    });
+    const options = runAgentLoop.mock.calls[0]?.[0] as LoopOptions;
+    expect(options.timeoutMs).toBeNull();
+    expect(options.deadlineAt).toBeNull();
+    expect(result.answer).toContain("greet(name)");
+  });
+
+  it("an explicit timeout still caps the run: deadline from the start, no unpriced fallback", async () => {
+    vi.useFakeTimers();
+    try {
+      const started = Date.now();
+      runAgentLoop.mockImplementation(async (options) => {
+        if (isSynthesis(options)) {
+          return completed([...options.messages, assistant("syn", "found: src/greet.ts")]);
+        }
+        // Priced dispatches: with an explicit limit the fallback never arms —
+        // the limit bounds the run on its own (the loop's relative `timeoutMs`;
+        // the force-final master gets no absolute deadline).
+        expect((options as LoopOptions).deadlineAtSource).toBeUndefined();
+        expect((options as LoopOptions).deadlineAt ?? null).toBeNull();
+        await options.onUsage?.({ inputTokens: 4, outputTokens: 1, costUsd: 0.001 });
+        // The loop's deadline contract, as in the runtime: the dispatch stops
+        // cleanly when the run's relative timeout elapses.
+        const cap = (options as LoopOptions).timeoutMs ?? null;
+        if (cap === null)
+          return completed([...options.messages, assistant("late", "still working")]);
+        const until = Date.now() + cap;
+        await new Promise((resolve) => setTimeout(resolve, cap));
+        return {
+          stopReason: Date.now() >= until ? "timeout" : "completed",
+          messages: options.messages,
+          usage: { inputTokens: 4, outputTokens: 1 },
+        };
+      });
+      const run = runExploreAgent({
+        ...base,
+        question: "q",
+        repoMap: false,
+        timeoutMs: 60_000,
+      });
+      await vi.advanceTimersByTimeAsync(60_500);
+      const result = await run;
+      expect(Date.now() - started).toBeGreaterThanOrEqual(60_000);
+      expect(Date.now() - started).toBeLessThan(120_000);
+      expect(result.stopReason).toBe("timeout");
+      expect(result.answer).toContain("found: src/greet.ts");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("arms the 600 s fallback once a dispatch reports no cost, master and helpers share it", async () => {
+    const master = assistant("m", "master answer");
+    runAgentLoop.mockImplementation(async (options) => {
+      if (isHelper(options)) {
+        expect(options.deadlineAtSource).toBeTypeOf("function");
+        return completed([...options.messages, assistant(`${options.messages[0]?.id}-a`, "rep")]);
+      }
+      await options.onUsage?.({ inputTokens: 4, outputTokens: 1 }); // unpriced
+      return completed([...options.messages, master]);
+    });
+    await runExploreAgent({ ...base, question: "q", repoMap: false, timeoutMs: null });
+    const [masterCall] = runAgentLoop.mock.calls[0] as unknown as [LoopOptions];
+    expect(masterCall.deadlineAtSource).toBeTypeOf("function");
+  });
+
+  it("a helper's unpriced dispatch arms the fallback the master is already under", async () => {
+    let helperSaw: number | null = null;
+    runAgentLoop.mockImplementation(async (options) => {
+      if (isHelper(options)) {
+        // Priced master (it never reports usage), unpriced helper: only the
+        // helper's dispatch reports no price, and it still arms the run-wide
+        // fallback.
+        await options.onUsage?.({ inputTokens: 2, outputTokens: 2 });
+        helperSaw = (options as LoopOptions).deadlineAtSource?.() ?? null;
+        return completed([...options.messages, assistant("h-a", "helper findings")]);
+      }
+      const delegate = options.tools.find((tool) => tool.name === "delegate_explore");
+      await delegate?.execute(
+        delegate.inputSchema.parse({
+          agents: [
+            { focus: "src", question: "q?" },
+            { focus: "docs", question: "q2?" },
+          ],
+        }),
+        new AbortController().signal,
+      );
+      return completed([...options.messages, assistant("m", "done")]);
+    });
+    const startedAt = Date.now();
+    const result = await runExploreAgent({
+      ...base,
+      question: "q",
+      repoMap: false,
+      timeoutMs: null,
+      maxRunCostUsd: 5,
+    });
+    const helperCall = runAgentLoop.mock.calls.find(([call]) =>
+      isHelper(call as LoopOptions),
+    )?.[0] as LoopOptions | undefined;
+    expect(helperCall).toBeDefined();
+    // Armed by the helper's own dispatch, 600 s from the run's start.
+    expect(helperSaw).toBe(startedAt + DEFAULT_RUN_TIMEOUT_MS);
+    expect((helperCall?.deadlineAtSource as () => number | null)?.()).toBe(
+      startedAt + DEFAULT_RUN_TIMEOUT_MS,
+    );
+    expect(result.answer).toContain("done");
+  });
+
+  it("the master's unpriced fallback caps the synthesis turn too", async () => {
+    runAgentLoop.mockImplementation(async (options) => {
+      if (isSynthesis(options)) {
+        // The force-final synthesis answers from what the master found — under
+        // the same armed fallback, never unbounded.
+        expect((options as LoopOptions).deadlineAtSource?.() ?? null).not.toBeNull();
+        return completed([...options.messages, assistant("syn", "found: src/greet.ts")]);
+      }
+      await options.onUsage?.({ inputTokens: 4, outputTokens: 1 }); // unpriced
+      return {
+        stopReason: "timeout",
+        messages: options.messages,
+        usage: { inputTokens: 4, outputTokens: 1 },
+      };
+    });
+    const result = await runExploreAgent({
+      ...base,
+      question: "q",
+      repoMap: false,
+      timeoutMs: null,
+    });
+    expect(result.stopReason).toBe("timeout");
+    expect(result.answer).toContain("found: src/greet.ts");
+  });
+
+  it("with the spending limit off, the 600 s fallback is armed from the run's start", async () => {
+    vi.useFakeTimers();
+    try {
+      const started = Date.now();
+      runAgentLoop.mockImplementation(async (options) => {
+        if (isSynthesis(options)) {
+          // The force-final synthesis still answers from what the run found.
+          return completed([...options.messages, assistant("syn", "found: src/greet.ts")]);
+        }
+        // Priced dispatches: the fallback is not about prices here — with
+        // `maxRunCostUsd` 0 it is the run's only backstop.
+        await options.onUsage?.({ inputTokens: 4, outputTokens: 1, costUsd: 0.001 });
+        const at = (options as LoopOptions).deadlineAtSource?.() ?? null;
+        expect(at).not.toBeNull();
+        expect(at).toBe(started + DEFAULT_RUN_TIMEOUT_MS);
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.max(0, (at ?? started) - Date.now())),
+        );
+        return {
+          stopReason: "timeout",
+          messages: options.messages,
+          usage: { inputTokens: 4, outputTokens: 1 },
+        };
+      });
+      const run = runExploreAgent({
+        ...base,
+        question: "q",
+        repoMap: false,
+        timeoutMs: null,
+        maxRunCostUsd: 0,
+      });
+      await vi.advanceTimersByTimeAsync(600_500);
+      const result = await run;
+      expect(result.stopReason).toBe("timeout");
+      expect(result.answer).toContain("found: src/greet.ts");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a $0 cost is a price: the fallback never arms for a free model", async () => {
+    runAgentLoop.mockImplementation(async (options) => {
+      await options.onUsage?.({ inputTokens: 4, outputTokens: 1, costUsd: 0 });
+      return completed(options.messages);
+    });
+    await runExploreAgent({ ...base, question: "q", repoMap: false, timeoutMs: null });
+    const [masterCall] = runAgentLoop.mock.calls[0] as unknown as [LoopOptions];
+    // No price was ever missing, so nothing arms the fallback deadline.
+    expect(masterCall.deadlineAtSource).toBeTypeOf("function");
+    expect((masterCall.deadlineAtSource as () => number | null)()).toBeNull();
+  });
+
+  it("stops an unpriced run at the fallback and synthesizes an answer from what it found", async () => {
+    vi.useFakeTimers();
+    try {
+      const started = Date.now();
+      runAgentLoop.mockImplementation(async (options) => {
+        if (isSynthesis(options)) {
+          // The synthesis turn still answers from the relayed transcript.
+          return completed([...options.messages, assistant("syn", "found: src/greet.ts")]);
+        }
+        await options.onUsage?.({ inputTokens: 4, outputTokens: 1 }); // unpriced
+        // The loop's own deadline contract: stop cleanly once the armed
+        // fallback elapses (never here on its own — the deadline ends it).
+        const at = (options as LoopOptions).deadlineAtSource?.() ?? null;
+        if (at === null) return completed(options.messages);
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, at - Date.now())));
+        return {
+          stopReason: "timeout",
+          messages: options.messages,
+          usage: { inputTokens: 4, outputTokens: 1 },
+        };
+      });
+      const run = runExploreAgent({ ...base, question: "q", repoMap: false, timeoutMs: null });
+      await vi.advanceTimersByTimeAsync(600_500);
+      const result = await run;
+      // The fallback fired 600 s after the first unpriced dispatch, from the
+      // run's start.
+      expect(Date.now() - started).toBeGreaterThanOrEqual(600_000);
+      expect(Date.now() - started).toBeLessThan(700_000);
+      expect(result.stopReason).toBe("timeout");
+      expect(result.answer).toContain("found: src/greet.ts");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("after the fallback fires, the synthesis keeps a live deadline instead of an expired one", async () => {
+    vi.useFakeTimers();
+    try {
+      runAgentLoop.mockImplementation(async (options) => {
+        if (isSynthesis(options)) {
+          // The master stopped at the fired fallback: the synthesis' own source
+          // must not hand it the expired deadline (that would end the turn
+          // before its first dispatch and lose the answer).
+          const at = (options as LoopOptions).deadlineAtSource?.() ?? null;
+          expect(at === null || at > Date.now()).toBe(true);
+          return completed([...options.messages, assistant("syn", "found: src/greet.ts")]);
+        }
+        await options.onUsage?.({ inputTokens: 4, outputTokens: 1 }); // unpriced
+        const at = (options as LoopOptions).deadlineAtSource?.() ?? null;
+        if (at === null) return completed(options.messages);
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, at - Date.now())));
+        return {
+          stopReason: "timeout",
+          messages: options.messages,
+          usage: { inputTokens: 4, outputTokens: 1 },
+        };
+      });
+      const run = runExploreAgent({ ...base, question: "q", repoMap: false, timeoutMs: null });
+      await vi.advanceTimersByTimeAsync(600_500);
+      const result = await run;
+      expect(result.stopReason).toBe("timeout");
+      expect(result.answer).toContain("found: src/greet.ts");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a run past the old 600 s default finishes when it is priced and unbounded", async () => {
+    vi.useFakeTimers();
+    try {
+      runAgentLoop.mockImplementation(async (options) => {
+        await options.onUsage?.({ inputTokens: 4, outputTokens: 1, costUsd: 0.001 });
+        await new Promise((resolve) => setTimeout(resolve, 610_000));
+        return completed([...options.messages, assistant("late", "still working")]);
+      });
+      const run = runExploreAgent({ ...base, question: "q", repoMap: false, timeoutMs: null });
+      await vi.advanceTimersByTimeAsync(605_000);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const result = await run;
+      expect(result.stopReason).toBe("completed");
+      expect(result.answer).toContain("still working");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("registers extra tools for the master (the LSP seam)", async () => {
@@ -500,6 +781,45 @@ describe("delegate_explore helpers", () => {
     { focus: "types", question: "what are the types?" },
   ];
 
+  it("a helper past the old 90 s share finishes when the run has no time limit", async () => {
+    vi.useFakeTimers();
+    try {
+      runAgentLoop.mockImplementation(async (options) => {
+        if (isSynthesis(options)) return completed([assistant("s", "synth")]);
+        if (isHelper(options)) {
+          // A slow helper: 100 s of work, past the old 15%-of-600 s share.
+          await options.onUsage?.({ inputTokens: 2, outputTokens: 2, costUsd: 0.01 });
+          await new Promise((resolve) => setTimeout(resolve, 100_000));
+          const answer = assistant(`${options.messages[0]?.id}-a`, "slow findings");
+          await announce(options, [answer]);
+          return completed([...options.messages, answer]);
+        }
+        const delegate = options.tools.find((tool) => tool.name === "delegate_explore");
+        const signal = new AbortController().signal;
+        await delegate?.execute(
+          delegate.inputSchema.parse({
+            agents: [
+              { focus: "src", question: "q?" },
+              { focus: "docs", question: "q2?" },
+            ],
+          }),
+          signal,
+        );
+        await options.onUsage?.({ inputTokens: 5, outputTokens: 5, costUsd: 0.02 });
+        return completed([...options.messages, assistant("m", "done")]);
+      });
+      const run = runExploreAgent({ ...base, question: "q", repoMap: false, timeoutMs: null });
+      await vi.advanceTimersByTimeAsync(99_000);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const result = await run;
+      expect(result.helperRuns).toHaveLength(2);
+      expect(result.helperRuns[0]?.answer).toContain("slow findings");
+      expect(result.answer).toContain("done");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("runs a call's helpers in parallel with their own budgets and model", async () => {
     const script = scriptMaster(fourAgents);
     const result = await runExploreAgent({
@@ -514,13 +834,15 @@ describe("delegate_explore helpers", () => {
       .filter(isHelper);
     expect(helperCalls).toHaveLength(4);
     expect(script.peak()).toBe(4);
-    const budgets = deriveExploreBudgets();
+    // Helpers of an unbounded run are unbounded in time too (still inside the
+    // master's fallback deadline once one is armed).
+    const budgets = deriveExploreBudgets({ timeoutMs: null });
     for (const call of helperCalls) {
       expect(call.model.model).toBe("vendor/small-model");
       expect(call.maxIterations).toBe(budgets.helperMaxIterations);
       expect(call.maxIterations).toBeNull();
-      expect(call.timeoutMs).toBe(90_000);
-      expect(call.deadlineAt).toEqual(expect.any(Number));
+      expect(call.timeoutMs).toBeNull();
+      expect(call.deadlineAt).toBeNull();
       expect(call.cacheKey).toBe("run-1:helper");
       expect(call.tools.map((tool) => tool.name)).toEqual(["glob", "grep", "read"]);
       expect(call.systemPrompt).not.toContain(MASTER_DELEGATE_PROMPT);
@@ -878,14 +1200,28 @@ describe("delegate_explore helpers", () => {
 });
 
 describe("deriveExploreBudgets", () => {
-  it("derives the expected budgets at the env defaults", () => {
-    expect(deriveExploreBudgets()).toEqual({
+  it("derives the expected budgets at the env defaults (explicit timeout)", () => {
+    expect(deriveExploreBudgets({ timeoutMs: DEFAULT_RUN_TIMEOUT_MS })).toEqual({
       maxIterations: null,
       timeoutMs: 600_000,
       helperMaxIterations: null,
       helperTimeoutMs: 90_000,
       synthesisTimeoutMs: 90_000,
       summaryMaxIterations: null,
+      summaryTimeoutMs: 300_000,
+    });
+  });
+
+  it("with no timeout: unbounded helpers and synthesis, summary keeps a finite cap", () => {
+    expect(deriveExploreBudgets()).toEqual({
+      maxIterations: null,
+      timeoutMs: null,
+      helperMaxIterations: null,
+      helperTimeoutMs: null,
+      synthesisTimeoutMs: 90_000,
+      summaryMaxIterations: null,
+      // A checkout summary is a bounded background job, not an investigation:
+      // half of the old 600 s default even without a run timeout.
       summaryTimeoutMs: 300_000,
     });
   });

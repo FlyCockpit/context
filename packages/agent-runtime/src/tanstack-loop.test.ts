@@ -457,6 +457,102 @@ describe("executeTanstackLoop wall-clock deadline", () => {
     expect(chatCalls).toHaveLength(0);
   });
 
+  it("enforces a deadline armed mid-loop by a live source (the unpriced fallback)", async () => {
+    vi.useFakeTimers();
+    try {
+      // Every dispatch reports no price, so the caller arms the fallback after
+      // the first one settles.
+      scriptedChunks = [
+        {
+          type: "RUN_FINISHED",
+          finishReason: "tool_calls",
+          usage: { promptTokens: 1, completionTokens: 1 },
+        },
+      ];
+      chunkDelayMs = 60_000;
+      let deadlineAt: number | null = null;
+      let dispatches = 0;
+      const run = executeTanstackLoop(
+        baseOptions({
+          maxIterations: 50,
+          deadlineAtSource: () => deadlineAt,
+          onUsage: () => {
+            dispatches += 1;
+            deadlineAt ??= Date.now() + 600_000;
+          },
+        }),
+        new AbortController(),
+      );
+
+      // The first dispatch settles (arming the fallback 600 s from now)…
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(dispatches).toBeGreaterThanOrEqual(1);
+      expect(chatCalls.length).toBeGreaterThanOrEqual(1);
+      // …and the fallback fires mid second dispatch, stopping the loop cleanly.
+      await vi.advanceTimersByTimeAsync(600_000);
+      const result = await run;
+      expect(result.timedOut).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps the dispatch after one whose tool call armed the live source", async () => {
+    // A helper's `delegate_explore` runs inside the master's in-flight dispatch
+    // and its unpriced report arms the 600 s fallback there — so the arm only
+    // becomes visible to the master's handle once that dispatch settles. The
+    // source must be adopted before the NEXT dispatch starts: a dispatch that
+    // was already streaming when the arm landed is the most the fallback can
+    // overrun, and the loop must stop at its settle instead of dispatching on.
+    vi.useFakeTimers();
+    try {
+      scriptedChunks = [
+        {
+          type: "RUN_FINISHED",
+          finishReason: "tool_calls",
+          usage: { promptTokens: 1, completionTokens: 1 },
+        },
+      ];
+      // One long chunk: the dispatch carrying the tool call is still streaming
+      // past the armed cap when it settles.
+      chunkDelayMs = 610_000;
+      let deadlineAt: number | null = null;
+      const delegate = {
+        name: "delegate_explore",
+        description: "delegates to a helper",
+        inputSchema: z.object({}),
+        maxResultChars: 1000,
+        execute: async () => {
+          // The helper reports no cost: the caller arms the shared fallback.
+          deadlineAt ??= Date.now() + 600_000;
+          return "helper report";
+        },
+      };
+      toolCallDuringDispatch = { index: 0, input: {} };
+      const run = executeTanstackLoop(
+        baseOptions({
+          maxIterations: 5,
+          tools: [delegate],
+          deadlineAtSource: () => deadlineAt,
+        }),
+        new AbortController(),
+      );
+
+      // The dispatch is still streaming; nothing has stopped it yet.
+      await vi.advanceTimersByTimeAsync(605_000);
+      expect(chatCalls).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const result = await run;
+      expect(result.timedOut).toBe(true);
+      expect(result.hitIterationLimit).toBe(false);
+      // The model asked for more tools and iterations remained, yet the next
+      // dispatch never started: it was capped by the armed fallback.
+      expect(chatCalls).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops with timedOut and aborts the shared controller mid-run", async () => {
     scriptedChunks = [
       {

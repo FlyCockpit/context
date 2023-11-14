@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
+const state = vi.hoisted(() => ({ runTimeoutSeconds: 600 as number | null }));
+
 vi.mock("@cockpit-context/env/server", () => ({
   env: {
     OPENROUTER_API_KEY: "or-key",
@@ -9,7 +11,10 @@ vi.mock("@cockpit-context/env/server", () => ({
     COCKPIT_CONTEXT_MAX_HELPERS: 12,
     COCKPIT_CONTEXT_MAX_ITERATIONS: null,
     COCKPIT_CONTEXT_MAX_RUN_COST_USD: 0,
-    COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS: 600,
+    // Read live, so a case can flip the timeout without resetting the module registry.
+    get COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS() {
+      return state.runTimeoutSeconds;
+    },
     COCKPIT_CONTEXT_MODEL_STALL_SECONDS: 90,
     COCKPIT_CONTEXT_MAX_CONCURRENT_RUNS: 4,
     COCKPIT_CONTEXT_MAX_CONCURRENT_RUNS_PER_USER: 3,
@@ -57,5 +62,23 @@ describe("loadRunConfig", () => {
       ephemeralTimeoutMs: 120_000,
       ephemeralCacheTtlMs: 900_000,
     });
+  });
+
+  it("maps an unset run timeout to null (no default limit)", () => {
+    state.runTimeoutSeconds = null;
+    try {
+      expect(loadRunConfig().runTimeoutMs).toBeNull();
+    } finally {
+      state.runTimeoutSeconds = 600;
+    }
+  });
+
+  it("keeps an explicit run timeout in ms", () => {
+    state.runTimeoutSeconds = 3600;
+    try {
+      expect(loadRunConfig().runTimeoutMs).toBe(3_600_000);
+    } finally {
+      state.runTimeoutSeconds = 600;
+    }
   });
 });

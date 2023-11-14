@@ -333,6 +333,34 @@ describe("createRunEngine", () => {
       expect(checkout?.repoMap).toMatchObject({ rootName: "left-pad" });
     });
 
+    it("gives the agent no time limit when no run timeout is configured", async () => {
+      const gate = deferred();
+      exploreRun.mockImplementation(async (options) => {
+        expect(options.timeoutMs).toBeNull();
+        gate.resolve();
+        return result(options, "still going");
+      });
+      const engine = makeEngine({ config: { ...config, runTimeoutMs: null } });
+      const started = await engine.startConversation({
+        ownerId: OWNER,
+        packageId: "pkg1",
+        text: "How do I pad?",
+        origin: "web",
+      });
+      const snapshot = await engine.waitForRun({
+        ownerId: OWNER,
+        runId: started.runId,
+        timeoutMs: 1_000,
+      });
+      expect(snapshot).toMatchObject({ status: "completed", answer: "still going" });
+      // Only the spending limit ends such a run; its step cap still forwards.
+      expect(exploreRun.mock.calls[0]?.[0]).toMatchObject({
+        maxIterations: 100,
+        maxRunCostUsd: 1.25,
+      });
+      expect(store.heldLeases()).toEqual([]);
+    });
+
     it("enqueues the summary and a prune after creating a checkout", async () => {
       await startAndFinish();
       const checkout = [...store.checkouts.values()][0];
@@ -1305,6 +1333,70 @@ describe("createRunEngine", () => {
       );
       const { snapshot } = await startAndFinish();
       expect(snapshot).toMatchObject({ status: "failed", stopReason: "timeout" });
+      expect(store.heldLeases()).toEqual([]);
+    });
+
+    it("sizes the lease from the run timeout when one is set", async () => {
+      let expiresAt: Date | undefined;
+      const acquire = store.acquireLease.bind(store);
+      store.acquireLease = async (runId, checkoutId, date) => {
+        expiresAt ??= date;
+        return acquire(runId, checkoutId, date);
+      };
+      // Brackets, not equality: the lease is stamped while the run executes and
+      // this assertion reads the clock again afterwards, so a millisecond tick
+      // between the two reads must not fail the window-size check.
+      const before = Date.now();
+      const { snapshot } = await startAndFinish();
+      expect(snapshot.status).toBe("completed");
+      const window = 600_000 + 5 * 60_000;
+      expect(expiresAt?.getTime()).toBeGreaterThanOrEqual(before + window);
+      expect(expiresAt?.getTime()).toBeLessThanOrEqual(Date.now() + window);
+    });
+
+    it("keeps a 10-minute renewable window when no run timeout is set", async () => {
+      let expiresAt: Date | undefined;
+      const acquire = store.acquireLease.bind(store);
+      store.acquireLease = async (runId, checkoutId, date) => {
+        expiresAt ??= date;
+        return acquire(runId, checkoutId, date);
+      };
+      const gate = deferred();
+      exploreRun.mockImplementation(async (options) => {
+        await gate.promise;
+        return result(options, "long answer");
+      });
+      const engine = makeEngine({
+        config: { ...config, runTimeoutMs: null },
+        leaseRenewIntervalMs: 5,
+      });
+      // Brackets, not equality: the lease was stamped inside the starting run
+      // and the clock read here happens later, so a millisecond tick between
+      // the two must not fail the window-size check.
+      const before = Date.now();
+      const started = await engine.startConversation({
+        ownerId: OWNER,
+        packageId: "pkg1",
+        text: "long question",
+        origin: "web",
+      });
+      await settle();
+      // The first window is 10 min + slack, not the old 24 h fallback, and the
+      // renewal re-arms it: a run that outlives the old 600 s limit is still
+      // covered minute by minute.
+      const window = 600_000 + 5 * 60_000;
+      expect(expiresAt?.getTime()).toBeGreaterThanOrEqual(before + window);
+      expect(expiresAt?.getTime()).toBeLessThanOrEqual(Date.now() + window);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const renewals = () => store.leaseLog.filter((entry) => entry.runId === started.runId).length;
+      expect(renewals()).toBeGreaterThan(1);
+      gate.resolve();
+      const snapshot = await engine.waitForRun({
+        ownerId: OWNER,
+        runId: started.runId,
+        timeoutMs: 1_000,
+      });
+      expect(snapshot).toMatchObject({ status: "completed", answer: "long answer" });
       expect(store.heldLeases()).toEqual([]);
     });
   });
@@ -4075,15 +4167,53 @@ describe("startEphemeralConversation", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it("keeps the ephemeral deadline hard and forwards an explicit step cap", async () => {
+  it("keeps its hard 120 s ceiling and forwards the explore default synthesis", async () => {
     const engine = ephemeralEngine();
     const started = await engine.startEphemeralConversation(ASK);
-    await engine.waitForRun({ ownerId: OWNER, runId: started.runId, timeoutMs: 5_000 });
+    const snapshot = await engine.waitForRun({
+      ownerId: OWNER,
+      runId: started.runId,
+      timeoutMs: 5_000,
+    });
+    expect(snapshot).toMatchObject({ status: "completed", answer: "It pads." });
+    // The ceiling is finite and the explore default stays: a timeout still
+    // gets the force-final synthesis turn, so the work done before it answers.
     expect(exploreRun.mock.calls.at(-1)?.[0]).toMatchObject({
       allowDelegation: false,
-      forceFinalAnswer: false,
+      forceFinalAnswer: true,
       maxIterations: 15,
       timeoutMs: 120_000,
     });
+    await settle();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("synthesizes an answer when the time limit is reached", async () => {
+    const engine = ephemeralEngine();
+    exploreRun.mockImplementation(async (options) => {
+      // The turn before the deadline: the investigation found something.
+      await options.onTurn?.({
+        seq: 0,
+        role: "assistant",
+        message: toolTurn("e-tool", "reading src/pad.ts"),
+      });
+      // The synthesis turn the force-final request opens.
+      await options.onTurn?.({
+        seq: 1,
+        role: "assistant",
+        message: text("e-final", "assistant", "salvaged"),
+      });
+      return result(options, "salvaged", { stopReason: "timeout", forcedFinal: true });
+    });
+    const started = await engine.startEphemeralConversation(ASK);
+    const snapshot = await engine.waitForRun({
+      ownerId: OWNER,
+      runId: started.runId,
+      timeoutMs: 5_000,
+    });
+    expect(snapshot).toMatchObject({ status: "completed", answer: "salvaged" });
+    expect(snapshot.stopReason).toBe("timeout");
+    await settle();
+    expect(release).toHaveBeenCalledOnce();
   });
 });

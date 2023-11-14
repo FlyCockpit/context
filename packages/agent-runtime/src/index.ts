@@ -16,6 +16,12 @@ export {
   DEFAULT_PRUNE_TOKEN_THRESHOLD,
   pruneAgentMessages,
 } from "./context-prune";
+export {
+  DEADLINE_ABORT_REASON,
+  isDeadlineAbort,
+  resolveDeadlineAt,
+  startDeadline,
+} from "./deadline";
 export { AgentRuntimeError, FatalToolError } from "./errors";
 export { runAgentLoop } from "./loop";
 export { DEFAULT_LOOP_GUARD_THRESHOLD, LoopGuard } from "./loop-guard";

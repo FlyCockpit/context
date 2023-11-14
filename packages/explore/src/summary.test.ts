@@ -45,6 +45,8 @@ describe("generateCheckoutSummary", () => {
     expect(runAgentLoop).toHaveBeenCalledOnce();
     const options = runAgentLoop.mock.calls[0]?.[0] as AgentLoopOptions;
     expect(options.maxIterations).toBeNull();
+    // No explicit run timeout: the summary keeps its own finite cap (a bounded
+    // background job, half of the old 600 s default).
     expect(options.timeoutMs).toBe(300_000);
     expect(options.tools.some((tool) => tool.name === "delegate_explore")).toBe(false);
     expect(options.systemPrompt).toContain("- Package: npm:sample-pkg");

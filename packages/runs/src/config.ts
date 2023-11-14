@@ -28,8 +28,15 @@ export interface RunConfig {
   maxIterations: number | null;
   /** Shared by the main model, helpers and synthesis; zero disables the check. */
   maxRunCostUsd: number;
-  /** COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS in ms; also determines the checkout lease length. */
-  runTimeoutMs: number;
+  /**
+   * COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS in ms, `null` = no default limit (a
+   * run ends when it finishes or hits its spending limit). Also sizes the
+   * checkout lease (`MIN_LEASE_WINDOW_MS` when null) and the reuse settle
+   * round (`DEFAULT_SETTLE_ROUND_MS` in apps/server) — both renewed or
+   * re-armed while a run stays live. An unpriced spending limit still falls
+   * back to 600 s inside packages/explore (DEFAULT_RUN_TIMEOUT_MS).
+   */
+  runTimeoutMs: number | null;
   /** COCKPIT_CONTEXT_MODEL_STALL_SECONDS in ms: longest a model request may send nothing. */
   modelStallTimeoutMs: number;
   /** COCKPIT_CONTEXT_MAX_CONCURRENT_RUNS. */
@@ -78,7 +85,10 @@ export function loadRunConfig(): RunConfig {
     maxHelpers: env.COCKPIT_CONTEXT_MAX_HELPERS,
     maxIterations: env.COCKPIT_CONTEXT_MAX_ITERATIONS,
     maxRunCostUsd: env.COCKPIT_CONTEXT_MAX_RUN_COST_USD,
-    runTimeoutMs: env.COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS * 1_000,
+    runTimeoutMs:
+      env.COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS === null
+        ? null
+        : env.COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS * 1_000,
     modelStallTimeoutMs: env.COCKPIT_CONTEXT_MODEL_STALL_SECONDS * 1_000,
     maxConcurrentRuns: env.COCKPIT_CONTEXT_MAX_CONCURRENT_RUNS,
     maxConcurrentRunsPerUser: env.COCKPIT_CONTEXT_MAX_CONCURRENT_RUNS_PER_USER,

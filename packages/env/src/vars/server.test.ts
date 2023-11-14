@@ -101,6 +101,21 @@ describe("per-investigation limits", () => {
   });
 });
 
+describe("COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS", () => {
+  const schema = serverVars.COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS;
+
+  it("defaults to no limit (unset or 0) and keeps an explicit value", () => {
+    expect(schema.parse(undefined)).toBeNull();
+    expect(schema.parse("0")).toBeNull();
+    expect(schema.parse("600")).toBe(600);
+    expect(schema.parse(" 86_400 ".replaceAll("_", ""))).toBe(86_400);
+  });
+
+  it.each(["-1", "9", "86401", "1.5", "1e3", "ten"])("rejects %s", (value) => {
+    expect(schema.safeParse(value).success).toBe(false);
+  });
+});
+
 describe("ephemeral queries", () => {
   it("are off by default with tight caps", () => {
     expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED.parse(undefined)).toBe(false);

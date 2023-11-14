@@ -317,6 +317,12 @@ const ZERO: AgentUsage = { inputTokens: 0, outputTokens: 0 };
 const DEFAULT_DELTA_INTERVAL_MS = 100;
 /** Slack on a lease past the run timeout: preparing and synthesis are not inside the agent's budget. */
 const LEASE_SLACK_MS = 5 * 60_000;
+/**
+ * Lease window when no explicit run timeout sizes it (10 min, renewed every
+ * minute while the run stays live and released at its end). Finite, so a
+ * crashed run's checkout is still reclaimed when nothing can renew the lease.
+ */
+const MIN_LEASE_WINDOW_MS = 600_000;
 /** Lease renewal cadence; far inside `LEASE_SLACK_MS`, so a renewed lease never lapses. */
 const DEFAULT_LEASE_RENEW_INTERVAL_MS = 60_000;
 const MAX_TITLE_LENGTH = 120;
@@ -669,7 +675,15 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
       activity.publish(ownerId, { conversationId, runId: event.runId, change });
   };
 
-  const leaseExpiry = () => new Date(now().getTime() + config.runTimeoutMs + LEASE_SLACK_MS);
+  /**
+   * The lease window outlives an explicit run timeout; with none (the default)
+   * it is a 10-minute window that every renewal re-arms. However long a priced
+   * investigation runs, a live run's lease is renewed every minute and released
+   * when it ends, so the window never limits it — but a crashed run's lease
+   * still expires on its own instead of pinning the checkout.
+   */
+  const leaseExpiry = () =>
+    new Date(now().getTime() + (config.runTimeoutMs ?? MIN_LEASE_WINDOW_MS) + LEASE_SLACK_MS);
 
   /**
    * Keep a run's lease alive from preparation to its end, however long it
@@ -1585,7 +1599,10 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
           timeoutMs: ephemeral ? ephemeral.timeoutMs : budgets.timeoutMs,
           maxParallelHelpers: config.maxParallelHelpers,
           maxHelpers: config.maxHelpers,
-          ...(ephemeral ? { allowDelegation: false, forceFinalAnswer: false } : {}),
+          // Ephemeral keeps its own hard time ceiling, but the explore default
+          // stays explicit: a timeout still gets the force-final synthesis
+          // turn, so the work done before it answers instead of being lost.
+          ...(ephemeral ? { allowDelegation: false, forceFinalAnswer: true } : {}),
           abortSignal: signal,
           lsp: checkoutId ? lspFor(checkoutId) : undefined,
           ripgrep: "auto",
