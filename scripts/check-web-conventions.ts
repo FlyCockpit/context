@@ -17,6 +17,15 @@
  *        0.75, no em size below 1, and no other size expression without a
  *        0.75rem floor (max()/clamp()). See
  *        docs/ui.md § Viewport scale
+ *   G11 — scroll chains out of a nested box: no vertical `overscroll`
+ *        containment (`overscroll-contain`, `overscroll-y-contain`,
+ *        `overscroll-none`, `overscroll-y-none` in any variant, and the CSS
+ *        `overscroll-behavior`/`overscroll-behavior-y` declarations or inline
+ *        styles that say `contain`/`none`) on a scroll box inside a scrolling
+ *        page. Horizontal containment (`overscroll-x-contain`) stays allowed,
+ *        as do root shells (`html`/`body`, the shell `<main>`), the modal
+ *        overlay primitives and any pane marked `data-overscroll-pane`. See
+ *        docs/ui.md § Shell rules
  *
  * Tests: scripts/check-web-conventions.test.ts (run by the check-agent-rules
  * self-test, `pnpm policy:checks:self-test`).
@@ -453,11 +462,91 @@ function fixedOrTinyText(base: string): boolean {
 }
 const FIXED_TEXT_MESSAGE =
   "a px size does not grow with the large-screen root scale, and no text is smaller than 12px. Fix: use the type scale, text-xs (12px) at the smallest, or give a relative size a floor (text-[max(0.9em,0.75rem)]); a label that does not fit wraps or ends in an ellipsis (docs/ui.md § Viewport scale).";
+/**
+ * G11: a nested scroll box must chain its scroll to the outer scroller, so the vertical axis
+ * stays `auto`. `overscroll-x-contain` is unaffected: horizontal containment never traps the
+ * page. Vertical containment is only for the surfaces listed in VERTICAL_CONTAINMENT_MESSAGE.
+ */
+const VERTICAL_CONTAINMENT_CLASS = /^overscroll-(?:y-)?(?:contain|none)$/;
+/**
+ * A CSS `overscroll-behavior`/`overscroll-behavior-y` value that contains vertically: the second
+ * value when the shorthand sets both axes (`contain auto` keeps the vertical axis free).
+ */
+function verticalContainmentValue(value: string): boolean {
+  const values = value
+    .replace(/!important/i, "")
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!values.length) return false;
+  const vertical = values.length > 1 ? values[1] : values[0];
+  return vertical === "contain" || vertical === "none";
+}
+/**
+ * A class token that contains the vertical overscroll axis: the utilities and an arbitrary
+ * `[overscroll-behavior:contain]` / `[overscroll-behavior-y:none]` (underscores are spaces).
+ * `overscroll-x-contain` is not one of them.
+ */
+function verticalContainmentClass(base: string): boolean {
+  if (VERTICAL_CONTAINMENT_CLASS.test(base)) return true;
+  const arbitrary = /^\[(.+)\]$/.exec(base)?.[1];
+  if (arbitrary === undefined) return false;
+  const declaration = /^overscroll-behavior(?:-y)?\s*:(.*)$/.exec(arbitrary.replaceAll("_", " "));
+  return declaration !== null && verticalContainmentValue(declaration[1] ?? "");
+}
+const VERTICAL_CONTAINMENT_MESSAGE =
+  "a vertical overscroll boundary stops the page (or the pane around this box) from scrolling on once this box reaches its end. Fix: drop the class — the vertical axis stays `auto` so the scroll chains out; `overscroll-x-contain` stays for horizontal strips. Vertical containment belongs only on a root shell (html/body, the shell <main>), inside a modal overlay primitive, or on a full-height pane marked data-overscroll-pane (docs/ui.md § Shell rules).";
+/** Modal overlay primitives: the popup is the overlay's own scroller, never a box in a page. */
+const OVERLAY_SURFACES = new Set(["dialog", "sheet", "alert-dialog", "drawer"]);
+function isOverlaySurface(file: string): boolean {
+  return OVERLAY_SURFACES.has((file.split("/").at(-1) ?? "").replace(/\.[cm]?[jt]sx?$/, ""));
+}
+function isWebSource(file: string): boolean {
+  return (
+    /^(apps\/web|packages\/ui)\/src\//.test(file) &&
+    !/\.(?:test|spec)\.(?:[cm]?[jt]sx?|css)$/.test(file)
+  );
+}
 function isThemeScanned(file: string): boolean {
   return (
     /^(apps\/web|packages\/ui)\/src\//.test(file) &&
     file !== THEME_TOKENS &&
     !/\.test\.[cm]?[jt]sx?$/.test(file)
+  );
+}
+/** Root page shells and a pane that opted in: the surfaces vertical containment belongs to. */
+const ROOT_SHELL_TAGS = new Set(["html", "body", "main"]);
+/** `data-overscroll-pane`, on its own or `={true}`: `={false}` opts out. */
+function marksOverscrollPane(attr: Node): boolean {
+  if (name(attr.name) !== "data-overscroll-pane") return false;
+  const value = node(attr.value);
+  return (
+    value?.type !== "JSXExpressionContainer" || unwrap(node(value.expression))?.value !== false
+  );
+}
+function allowsVerticalContainment(file: string, opening: Node | undefined): boolean {
+  if (isOverlaySurface(file)) return true;
+  if (!opening) return false;
+  if (children(opening.attributes).some(marksOverscrollPane)) return true;
+  return ROOT_SHELL_TAGS.has(name(opening.name) ?? "");
+}
+/**
+ * Every selector's last compound — the elements the rule styles — must be a root shell or a marked
+ * pane: one grouped selector naming an allowed surface must not let the rule's declaration land on
+ * a scroll box in a page.
+ */
+function allowsVerticalContainmentSelector(selectorList: string): boolean {
+  const selectors = topLevelSelectors(selectorList);
+  return (
+    selectors.length > 0 &&
+    selectors.every((selector) => {
+      const target = selector.split(/[\s>+~]+/).at(-1) ?? "";
+      return (
+        /^(?:html|body|main|:root|#main-content)(?![\w-])/.test(target) ||
+        /\[data-overscroll-pane\b/.test(target)
+      );
+    })
   );
 }
 /**
@@ -552,6 +641,17 @@ export function scanWebSource(file: string, source: string): Finding[] {
               "G8",
               `The page scroller reserves a scrollbar gutter (scrollbarGutter: ${gutter}), so every full-bleed rule inside it (footer, sub-nav, banners) stops short of the viewport edge with classic scrollbars. Fix: remove it from <main>; nested panes may keep it (docs/ui.md § Shell rules).`,
             );
+          if (
+            isWebSource(file) &&
+            ["overscrollBehavior", "overscrollBehaviorY"].includes(entry.key) &&
+            entry.texts.some(verticalContainmentValue) &&
+            !allowsVerticalContainment(file, n)
+          )
+            add(
+              entry.at,
+              "G11",
+              `Vertical overscroll containment in an inline style (${entry.key}): ${VERTICAL_CONTAINMENT_MESSAGE}`,
+            );
         }
       }
       if (
@@ -589,6 +689,25 @@ export function scanWebSource(file: string, source: string): Finding[] {
           /prefers-color-scheme/i.test(String((n.value as { raw?: string })?.raw))))
     )
       add(n, "G9", `A prefers-color-scheme query ${THEME_MESSAGE}`);
+    // G11 reads every string in web source too: the class lists that can carry the containment
+    // are className values, cva() variants, shared constants and other *ClassName props. The
+    // element the string belongs to decides whether the pane is allowed to contain its scroll.
+    if (isWebSource(file) && (n.type === "StringLiteral" || n.type === "TemplateElement")) {
+      const text =
+        n.type === "StringLiteral" ? String(n.value) : String((n.value as { raw?: string })?.raw);
+      const contained = text
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((token) => utility(token).base)
+        .filter(verticalContainmentClass);
+      const owner = [...ancestors].reverse().find((a) => a.type === "JSXOpeningElement");
+      if (contained.length && !allowsVerticalContainment(file, owner))
+        add(
+          n,
+          "G11",
+          `Vertical overscroll containment (${[...new Set(contained)].join(", ")}): ${VERTICAL_CONTAINMENT_MESSAGE}`,
+        );
+    }
   });
   return withoutThemeExemptions(source, findings, ends);
 }
@@ -661,6 +780,16 @@ export function scanWebCss(file: string, source: string): Finding[] {
             message:
               "The page scroller reserves a scrollbar gutter, so every full-bleed rule inside it stops short of the viewport edge with classic scrollbars. Fix: remove scrollbar-gutter from <main> (docs/ui.md § Shell rules).",
           });
+        if (block && isWebSource(file) && /^overscroll-behavior(?:-y)?\s*:/i.test(d.text)) {
+          const value = d.text.replace(/^[^:]*:/, "");
+          if (verticalContainmentValue(value) && !allowsVerticalContainmentSelector(block.selector))
+            findings.push({
+              file,
+              line: at(),
+              rule: "G11",
+              message: `A vertical overscroll boundary in CSS: ${VERTICAL_CONTAINMENT_MESSAGE}`,
+            });
+        }
       }
       start = i + 1;
     }

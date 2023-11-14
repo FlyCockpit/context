@@ -1,5 +1,5 @@
 /**
- * Fixtures for scripts/check-web-conventions.ts (G8 shell, G9 theme, G10 text size). Run by
+ * Fixtures for scripts/check-web-conventions.ts (G8 shell, G9 theme, G10 text size, G11 overscroll). Run by
  * the check-agent-rules self-test (`pnpm policy:checks:self-test`), or alone:
  * node --test scripts/check-web-conventions.test.ts
  */
@@ -119,6 +119,120 @@ describe("scanWebSource G10: text scales and stays at least 12px", () => {
     ])
       accepts(`<span className="${token}" />`);
     accepts('<span className="text-[10px]" />', "apps/web/src/components/example.test.tsx");
+  });
+});
+
+describe("scanWebSource G11: a nested scroll box chains its scroll to the page", () => {
+  const overlay = "packages/ui/src/components/dialog.tsx";
+  it("rejects vertical containment on a scroll box inside a page", () => {
+    for (const token of [
+      "overscroll-contain",
+      "overscroll-y-contain",
+      "overscroll-none",
+      "overscroll-y-none",
+      "md:overscroll-contain",
+      "[overscroll-behavior:contain]",
+      "[overscroll-behavior-y:none]",
+    ])
+      rejects("G11", `<pre className="max-h-40 overflow-y-auto ${token}" />`);
+    rejects(
+      "G11",
+      '<CodeSnippet preClassName="max-h-72 overflow-x-auto overflow-y-auto overscroll-contain" />',
+    );
+    rejects("G11", '<div className={cn("overflow-y-auto", open && "overscroll-contain")} />');
+    rejects(
+      "G11",
+      'const pane = cva("overflow-y-auto", { variants: { size: { sm: "overscroll-contain" } } });',
+    );
+    rejects("G11", "const LIST = `max-h-72 overflow-y-auto overscroll-y-contain`;");
+    rejects("G11", '<div style={{ overscrollBehavior: "contain" }} />');
+    rejects("G11", '<div style={{ overscrollBehaviorY: "none" }} />');
+    rejects(
+      "G11",
+      '<div style={{ overflowY: "auto", ...(wide && { overscrollBehaviorY: "contain" }) }} />',
+    );
+    // A marked pane covers its own scroll box, never a nested one.
+    rejects(
+      "G11",
+      '<section data-overscroll-pane=""><div className="max-h-40 overflow-y-auto overscroll-contain" /></section>',
+    );
+    // `={false}` opts out, so the pane has to be marked deliberately.
+    rejects("G11", '<aside data-overscroll-pane={false} className="overscroll-contain" />');
+  });
+  it("accepts horizontal containment, the shell, an overlay primitive and a marked pane", () => {
+    for (const token of [
+      "overscroll-x-contain",
+      "[overscroll-behavior-x:contain]",
+      "overflow-y-auto",
+    ])
+      accepts(`<pre className="max-h-40 ${token}" />`);
+    accepts('<div className="overscroll-x-contain" />', "apps/web/src/components/wide-content.tsx");
+    accepts('<div className="overscroll-contain" data-overscroll-pane="" />');
+    accepts(
+      '<aside data-overscroll-pane="" className={cn("md:overflow-y-auto", "md:overscroll-contain")} />',
+      "apps/web/src/components/app-frame.tsx",
+    );
+    // The shells' own page scrollers: <main> is the page, not a box in it.
+    accepts(
+      '<main className="min-h-0 min-w-0 overflow-y-auto overflow-x-clip overscroll-contain" />',
+    );
+    accepts(
+      '<main className="min-h-0 min-w-0 overflow-y-auto overflow-x-clip overscroll-contain" />',
+      "apps/web/src/components/public-shell.tsx",
+    );
+    // Modal overlay primitives own their popup's scroll.
+    accepts('<div className="overflow-y-auto overscroll-contain" />', overlay);
+    accepts(
+      '<div className="overflow-y-auto overscroll-contain" />',
+      "packages/ui/src/components/sheet.tsx",
+    );
+    accepts(
+      '<div className="overflow-y-auto overscroll-contain" />',
+      "packages/ui/src/components/alert-dialog.tsx",
+    );
+    accepts(
+      '<div className="overflow-y-auto overscroll-contain" />',
+      "packages/ui/src/components/drawer.tsx",
+    );
+    // Fixtures (and other colocated tests) are not app surface.
+    accepts('<pre className="overscroll-contain" />', "apps/web/src/components/example.test.tsx");
+  });
+  it("rejects vertical containment declared in CSS outside the shells and marked panes", () => {
+    for (const css of [
+      ".pane { overscroll-behavior: contain; }",
+      ".pane { overscroll-behavior-y: none; }",
+      ".pane { overscroll-behavior: auto none; }",
+      ".pane { overscroll-behavior-y: contain !important; }",
+      // A grouped selector may not smuggle the declaration onto a scroll box in a page: the
+      // allowance has to hold for every selector in the list.
+      "html, .pane { overscroll-behavior: contain; }",
+      ".pane, html { overscroll-behavior: contain; }",
+      "main, .pane { overscroll-behavior-y: none; }",
+      "[data-overscroll-pane], .pane { overscroll-behavior-y: none; }",
+    ])
+      assert.equal(scanWebCss("apps/web/src/index.css", css)[0]?.rule, "G11", css);
+    for (const css of [
+      "html { overscroll-behavior: none; }",
+      "body { overscroll-behavior: none; }",
+      "main { overscroll-behavior: contain; }",
+      "#main-content { overscroll-behavior-y: contain; }",
+      "[data-overscroll-pane] { overscroll-behavior: contain; }",
+      // Grouped selectors where every target is an allowed surface stay allowed.
+      "html, body { overscroll-behavior: none; }",
+      ":root, [data-overscroll-pane] { overscroll-behavior: contain; }",
+      ".pane { overscroll-behavior-x: contain; }",
+      ".pane { overscroll-behavior: contain auto; }",
+      ".pane { overscroll-behavior: auto; }",
+      "/* .pane { overscroll-behavior: none; } */",
+    ])
+      assert.equal(scanWebCss("apps/web/src/index.css", css).length, 0, css);
+    assert.equal(
+      scanWebCss(
+        "packages/ui/src/components/example.test.css",
+        ".pane { overscroll-behavior: none; }",
+      ).length,
+      0,
+    );
   });
 });
 

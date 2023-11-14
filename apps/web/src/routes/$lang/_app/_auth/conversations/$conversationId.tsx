@@ -113,6 +113,9 @@ function ConversationView({ lang, conversationId }: { lang: string; conversation
           onScroll={scroll.onScroll}
           onPointerDownCapture={scroll.pauseFollowing}
           aria-label={t("dashboard:conversation.transcript.label")}
+          // The transcript is the whole pane below the header, not a box in a
+          // scrolling page, so its scroll stops at the pane's edges.
+          data-overscroll-pane=""
           // The transcript scrolls on its own, so keyboard users must be able to focus it.
           tabIndex={0}
           className="absolute inset-0 min-w-0 overflow-y-auto overflow-x-clip overscroll-contain px-4 py-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset [scrollbar-gutter:stable]"

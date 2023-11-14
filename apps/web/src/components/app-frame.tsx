@@ -55,6 +55,9 @@ export function AppFrame({ lang, children }: { lang: string; children: ReactNode
       <aside
         data-app-nav="sidebar"
         data-collapsed={sidebarCollapsed ? "true" : "false"}
+        // A full-height viewport pane, not a box inside a scrolling page: its
+        // own scroll stops at the rail's edges (docs/ui.md § Shell rules).
+        data-overscroll-pane=""
         className={cn(
           "hidden border-sidebar-border bg-sidebar text-sidebar-foreground md:sticky md:top-0 md:flex md:h-[100cqh] md:max-h-[100cqh] md:shrink-0 md:flex-col md:self-start md:overflow-x-hidden md:overflow-y-auto md:overscroll-contain md:border-e",
           // Widths mirrored by SIDEBAR_INSET_CLASS (page-shell.tsx).
