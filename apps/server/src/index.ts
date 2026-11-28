@@ -408,12 +408,8 @@ app.use(
 // `signinFailureLimiter` in rate-limit.ts and signin-failure-limit.ts.
 app.use(SIGNIN_FAILURE_PATH, signinFailureLimit());
 
-// Admin gate for Better-Auth's admin plugin endpoints. The plugin role-checks
-// against Cockpit Context's admin role (`packages/auth/src/admin-access.ts`: no
-// impersonation, password or email resets, or session listing), but these
-// routes can still set roles, ban and remove users, so they must also honor
-// this app's verified-admin and forced-2FA policy before the Better-Auth
-// handler sees the request.
+// No HTTP admin-plugin endpoint is used by this app. Keep user management on
+// oRPC, with its transaction, last-admin guard, credential revocation and audit.
 app.use("/api/auth/admin/*", betterAuthAdminGate);
 
 // Better-Auth's own surface is cookie-authenticated, like /rpc. Strip

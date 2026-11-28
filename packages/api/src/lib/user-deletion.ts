@@ -45,7 +45,7 @@ export async function prepareUserDeletion(userId: string): Promise<void> {
   await withAdminRemovalGuard(userId, async (tx) => {
     await lockUserCredentials(tx, userId);
     await tx.user.update({ where: { id: userId }, data: { banned: true, banExpires: null } });
-    await tx.session.deleteMany({ where: { userId } });
+    await tx.session.deleteMany({ where: { OR: [{ userId }, { impersonatedBy: userId }] } });
     await tx.verification.deleteMany({ where: { identifier: archiveUndoIdentifier(userId) } });
   });
   announceUserBanned(userId);

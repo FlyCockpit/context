@@ -423,6 +423,9 @@ export const usersRouter = {
         async (tx, target) => {
           if (target.role === input.role) return null;
           await tx.user.update({ where: { id: input.userId }, data: { role: input.role } });
+          if (isAdminRole(target.role) && input.role !== "admin") {
+            await tx.session.deleteMany({ where: { impersonatedBy: input.userId } });
+          }
           return { oldRole: target.role, newRole: input.role };
         },
         input.role,
@@ -466,7 +469,9 @@ export const usersRouter = {
           where: { id: input.userId },
           data: { banned: true, banReason: input.reason ?? null, banExpires: null },
         });
-        await tx.session.deleteMany({ where: { userId: input.userId } });
+        await tx.session.deleteMany({
+          where: { OR: [{ userId: input.userId }, { impersonatedBy: input.userId }] },
+        });
         await tx.mcpAgentToken.updateMany({
           where: { userId: input.userId, revokedAt: null },
           data: { revokedAt: now },
@@ -656,6 +661,7 @@ export const usersRouter = {
     // Recheck after cleanup too: another admin may have restored this user
     // while external repository locks were being drained.
     await withAdminRemovalGuard(input.userId, async (tx) => {
+      await tx.session.deleteMany({ where: { impersonatedBy: input.userId } });
       await tx.user.delete({ where: { id: input.userId } });
     });
     invalidateSignupAvailabilityCache();

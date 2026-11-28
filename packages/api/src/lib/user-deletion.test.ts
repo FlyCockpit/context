@@ -120,7 +120,9 @@ it("bans, deletes sessions and announces the ban (closing live streams) before s
   }
   expect(announced).toHaveBeenCalledWith("u", "application");
   expect(prisma.$executeRaw).toHaveBeenCalled();
-  expect(prisma.session.deleteMany).toHaveBeenCalledWith({ where: { userId: "u" } });
+  expect(prisma.session.deleteMany).toHaveBeenCalledWith({
+    where: { OR: [{ userId: "u" }, { impersonatedBy: "u" }] },
+  });
   expect(prisma.verification.deleteMany).toHaveBeenCalledWith({
     where: { identifier: "archive-undo:u" },
   });

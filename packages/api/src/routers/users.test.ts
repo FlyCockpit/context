@@ -930,7 +930,21 @@ describe("usersRouter", () => {
           write.mock.invocationCallOrder[0] ?? 0,
         );
         if (operation === "archive")
-          expect(tx.session.deleteMany).toHaveBeenCalledWith({ where: { userId: "target" } });
+          expect(tx.session.deleteMany).toHaveBeenCalledWith({
+            where: { OR: [{ userId: "target" }, { impersonatedBy: "target" }] },
+          });
+      });
+
+      it("revokes sessions issued by the target on the mutation transaction", async () => {
+        tx.$queryRaw.mockResolvedValue([{ count: 2 }]);
+        await run();
+        expect(tx.session.deleteMany).toHaveBeenCalledWith({
+          where:
+            operation === "setRole"
+              ? { impersonatedBy: "target" }
+              : { OR: [{ userId: "target" }, { impersonatedBy: "target" }] },
+        });
+        expect(db.session.deleteMany).not.toHaveBeenCalled();
       });
 
       it("preserves the missing-target reason", async () => {
@@ -1065,7 +1079,9 @@ describe("usersRouter", () => {
 
       expect(res).toEqual({ success: true, undoToken: expect.any(String) });
       expect(db.$transaction).toHaveBeenCalledOnce();
-      expect(db.session.deleteMany).toHaveBeenCalledWith({ where: { userId: "other-user-id" } });
+      expect(db.session.deleteMany).toHaveBeenCalledWith({
+        where: { OR: [{ userId: "other-user-id" }, { impersonatedBy: "other-user-id" }] },
+      });
     });
 
     it("announces the ban after the transaction, which closes the user's live streams", async () => {

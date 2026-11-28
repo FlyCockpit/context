@@ -42,9 +42,7 @@ describe("betterAuthAdminGate", () => {
     downstream.mockClear();
     app = new Hono();
     app.use("/api/auth/admin/*", betterAuthAdminGate);
-    app.all("/api/auth/admin/set-role", downstream);
-    app.all("/api/auth/admin/update-user", downstream);
-    app.all("/api/auth/admin/impersonate-user", downstream);
+    app.all("/api/auth/admin/*", downstream);
   });
 
   it("rejects unauthenticated callers with 401", async () => {
@@ -115,7 +113,7 @@ describe("betterAuthAdminGate", () => {
 
   // The gate must forward `createdAt` to the policy, or the first admin to
   // sign up is locked out before they can reach the enrollment screen.
-  it("admits a brand-new admin without 2FA while the enrollment grace window is open", async () => {
+  it("applies the empty allowlist after admitting a new admin in the enrollment grace", async () => {
     getSession.mockResolvedValue({
       user: {
         id: "a1",
@@ -126,54 +124,94 @@ describe("betterAuthAdminGate", () => {
       },
     });
     const res = await app.request("/api/auth/admin/update-user", { method: "POST" });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
-    expect(downstream).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ error: "USE_ORPC_USER_MANAGEMENT" });
+    expect(downstream).not.toHaveBeenCalled();
   });
 
-  it("admits verified admins when admin 2FA is explicitly not required", async () => {
+  it("applies the empty allowlist when admin 2FA is explicitly not required", async () => {
     getSession.mockResolvedValue({
       user: { id: "a1", role: "admin", emailVerified: true, twoFactorEnabled: false },
     });
     db.appSetting.findMany.mockResolvedValue([{ key: "force2faInternalUsers", value: "false" }]);
     const res = await app.request("/api/auth/admin/update-user", { method: "POST" });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
-    expect(downstream).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ error: "USE_ORPC_USER_MANAGEMENT" });
+    expect(downstream).not.toHaveBeenCalled();
   });
 
-  it("admits verified admins with 2FA when admin 2FA is required", async () => {
+  it("applies the empty allowlist to verified admins with required 2FA", async () => {
     getSession.mockResolvedValue({
       user: { id: "a1", role: "admin", emailVerified: true, twoFactorEnabled: true },
     });
     db.appSetting.findMany.mockResolvedValue([{ key: "force2faInternalUsers", value: "true" }]);
     const res = await app.request("/api/auth/admin/impersonate-user", { method: "POST" });
-    expect(res.status).toBe(200);
-    expect(downstream).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ error: "USE_ORPC_USER_MANAGEMENT" });
+    expect(downstream).not.toHaveBeenCalled();
   });
-  it.each(["set-role", "ban-user", "remove-user"])(
-    "blocks the parallel %s write for verified admins",
-    async (path) => {
+  it.each([
+    "set-role",
+    "ban-user",
+    "unban-user",
+    "remove-user",
+    "create-user",
+    "set-user-password",
+    "revoke-user-session",
+    "revoke-user-sessions",
+    "list-user-sessions",
+    "list-users",
+    "get-user",
+    "impersonate-user",
+    "stop-impersonating",
+    "update-user",
+    "future-endpoint",
+    "update-user/",
+    "UPDATE-USER",
+    "/update-user",
+    "update-user/extra",
+  ])("blocks the parallel %s write for verified admins", async (path) => {
+    getSession.mockResolvedValue({
+      user: { id: "a1", role: "admin", emailVerified: true, twoFactorEnabled: true },
+    });
+    const res = await app.request(`/api/auth/admin/${path}`, { method: "POST" });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ error: "USE_ORPC_USER_MANAGEMENT" });
+    expect(downstream).not.toHaveBeenCalled();
+  });
+  it.each([
+    "role",
+    "banned",
+    "banExpires",
+    "banReason",
+    "emailVerified",
+    "createdAt",
+    "updatedAt",
+    "twoFactorEnabled",
+    "locale",
+    "unknownKey",
+    "id",
+    "email",
+    "name",
+  ])("blocks update-user access field %s", async (field) => {
+    getSession.mockResolvedValue({
+      user: { id: "a1", role: "admin", emailVerified: true, twoFactorEnabled: true },
+    });
+    const res = await app.request("/api/auth/admin/update-user", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId: "b", data: { [field]: true } }),
+    });
+    expect(res.status).toBe(403);
+    expect(downstream).not.toHaveBeenCalled();
+  });
+  it.each(["GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"])(
+    "blocks the %s method before the handler",
+    async (method) => {
       getSession.mockResolvedValue({
         user: { id: "a1", role: "admin", emailVerified: true, twoFactorEnabled: true },
       });
-      const res = await app.request(`/api/auth/admin/${path}`, { method: "POST" });
-      expect(res.status).toBe(403);
-      expect(await res.json()).toMatchObject({ error: "USE_ORPC_USER_MANAGEMENT" });
-      expect(downstream).not.toHaveBeenCalled();
-    },
-  );
-  it.each(["role", "banned", "banExpires", "banReason", "emailVerified"])(
-    "blocks update-user access field %s",
-    async (field) => {
-      getSession.mockResolvedValue({
-        user: { id: "a1", role: "admin", emailVerified: true, twoFactorEnabled: true },
-      });
-      const res = await app.request("/api/auth/admin/update-user", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: "b", data: { [field]: true } }),
-      });
+      const res = await app.request("/api/auth/admin/update-user", { method });
       expect(res.status).toBe(403);
       expect(downstream).not.toHaveBeenCalled();
     },

@@ -933,6 +933,226 @@ async function inviteRaceCheck() {
   }
 }
 
+/** Real production auth handler + HTTP gate + oRPC writes on owned PostgreSQL. */
+async function adminPluginGateCheck() {
+  const [
+    { auth },
+    { default: prisma },
+    { betterAuthAdminGate },
+    { usersRouter },
+    { handlePasswordAuthRequest },
+  ] = await Promise.all([
+    import("../packages/auth/src/index.ts"),
+    import("../packages/db/src/index.ts"),
+    import("../apps/server/src/better-auth-admin-gate.ts"),
+    import("../packages/api/src/routers/users.ts"),
+    import("../packages/auth/src/password-auth-handler.ts"),
+  ]);
+  const serverRequire = createRequire(new URL("../apps/server/package.json", import.meta.url));
+  const apiRequire = createRequire(new URL("../packages/api/package.json", import.meta.url));
+  const { Hono } = await import(serverRequire.resolve("hono"));
+  const { createRouterClient } = await import(apiRequire.resolve("@orpc/server"));
+  const app = new Hono();
+  app.use("/api/auth/admin/*", betterAuthAdminGate);
+  app.all("/api/auth/*", (c) => handlePasswordAuthRequest(auth, c.req.raw));
+  const origin = process.env.BETTER_AUTH_URL;
+  const context = await auth.$context;
+  const password = "disposable-admin-gate-proof-12345";
+  const hash = await context.password.hash(password);
+  const created = [];
+  const fixtureUser = async (role = "user") => {
+    const id = `admin-gate-${randomUUID()}`;
+    created.push(id);
+    const email = `${id}@example.test`;
+    const user = await prisma.user.create({
+      data: { id, email, name: "Admin gate fixture", role, emailVerified: true },
+    });
+    await prisma.account.create({
+      data: { userId: id, accountId: id, providerId: "credential", password: hash },
+    });
+    return user;
+  };
+  const request = (path, body, cookie = "", method = "POST") =>
+    new Request(`${origin}/api/auth${path}`, {
+      method,
+      headers: { "content-type": "application/json", origin, cookie },
+      ...(!["GET", "HEAD"].includes(method) ? { body: JSON.stringify(body) } : {}),
+    });
+  const signIn = async (user) => {
+    const response = await app.fetch(request("/sign-in/email", { email: user.email, password }));
+    assert.equal(response.status, 200, "fixture sign-in");
+    const cookie = response.headers
+      .getSetCookie()
+      .map((value) => value.split(";")[0])
+      .join("; ");
+    assert.ok(cookie.includes("session_token="));
+    return cookie;
+  };
+  const sessionFor = (cookie) => auth.api.getSession({ headers: new Headers({ cookie }) });
+  try {
+    // A newly created admin is in the existing 2FA enrollment grace. No policy
+    // switch or fake enrolled flag is needed to exercise the production gate.
+    const actor = await fixtureUser("admin");
+    const cookie = await signIn(actor);
+    const actorSession = await sessionFor(cookie);
+    assert.equal(actorSession.user.id, actor.id);
+    const client = createRouterClient(usersRouter, { context: { session: actorSession } });
+    const target = await fixtureUser();
+    const targetCookie = await signIn(target);
+    const before = await prisma.user.findUniqueOrThrow({ where: { id: target.id } });
+    const beforeSessions = await prisma.session.count({ where: { userId: target.id } });
+    const beforeAccounts = await prisma.account.findMany({ where: { userId: target.id } });
+    const blocked = [
+      "update-user",
+      "unban-user",
+      "set-user-password",
+      "create-user",
+      "revoke-user-session",
+      "revoke-user-sessions",
+      "remove-user",
+      "set-role",
+      "ban-user",
+      "list-user-sessions",
+      "list-users",
+      "get-user",
+      "impersonate-user",
+      "stop-impersonating",
+      "future-endpoint",
+      "update-user/",
+      "UPDATE-USER",
+      "/update-user",
+      "update-user/extra",
+    ];
+    for (const path of blocked) {
+      for (const method of ["POST", "GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
+        const response = await app.fetch(
+          request(
+            `/admin/${path}`,
+            {
+              userId: target.id,
+              role: "admin",
+              sessionToken: (await sessionFor(targetCookie)).session.token,
+              newPassword: "should-never-be-written-12345",
+              name: "Injected",
+              email: "injected@example.test",
+              password,
+              data: {
+                name: "Injected",
+                createdAt: new Date().toISOString(),
+                twoFactorEnabled: true,
+              },
+            },
+            cookie,
+            method,
+          ),
+        );
+        assert.equal(response.status, 403, `${method} /admin/${path}`);
+        if (method !== "HEAD")
+          assert.equal((await response.json()).error, "USE_ORPC_USER_MANAGEMENT");
+        assert.deepEqual(await prisma.user.findUniqueOrThrow({ where: { id: target.id } }), before);
+        assert.equal(await prisma.session.count({ where: { userId: target.id } }), beforeSessions);
+        assert.deepEqual(
+          await prisma.account.findMany({ where: { userId: target.id } }),
+          beforeAccounts,
+        );
+        assert.equal(await prisma.user.count({ where: { email: "injected@example.test" } }), 0);
+      }
+    }
+    for (const [field, value] of Object.entries({
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      twoFactorEnabled: true,
+      banReason: "injected",
+      locale: "es-MX",
+      unknownKey: "injected",
+      id: "injected",
+      email: "injected@example.test",
+      emailVerified: false,
+      role: "admin",
+      banned: true,
+      banExpires: new Date().toISOString(),
+      name: "Injected",
+    })) {
+      const response = await app.fetch(
+        request(
+          "/admin/update-user",
+          {
+            userId: target.id,
+            data: { [field]: value },
+          },
+          cookie,
+        ),
+      );
+      assert.equal(response.status, 403, field);
+      assert.equal((await response.json()).error, "USE_ORPC_USER_MANAGEMENT");
+      assert.deepEqual(await prisma.user.findUniqueOrThrow({ where: { id: target.id } }), before);
+    }
+    // There are no allowed admin-plugin HTTP routes in this app. Its normal
+    // own-profile route and the granted server-side invite remain functional.
+    assert.equal(
+      (await app.fetch(request("/update-user", { name: "Own profile" }, targetCookie))).status,
+      200,
+    );
+    const invited = await client.invite({
+      email: `invite-${randomUUID()}@example.test`,
+      name: "Invited",
+      role: "user",
+      locale: "en-US",
+    });
+    created.push(invited.userId);
+    assert.ok(await prisma.user.findUnique({ where: { id: invited.userId } }));
+    // Impersonation is forbidden by the app's plugin permissions even without
+    // the HTTP gate. Seed legacy/derived sessions with real signed cookies to
+    // prove revocation, without granting a new impersonation capability.
+    assert.equal(
+      (await auth.handler(request("/admin/impersonate-user", { userId: target.id }, cookie)))
+        .status,
+      403,
+    );
+    for (const operation of ["archive", "remove", "setRole"]) {
+      const issuer = await fixtureUser("admin");
+      const derivedCookie = await signIn(target);
+      const derived = await sessionFor(derivedCookie);
+      await prisma.session.update({
+        where: { id: derived.session.id },
+        data: { impersonatedBy: issuer.id },
+      });
+      assert.equal((await sessionFor(derivedCookie)).session.impersonatedBy, issuer.id);
+      const issuerCookie = await signIn(issuer);
+      if (operation === "setRole") await client.setRole({ userId: issuer.id, role: "user" });
+      else await client[operation]({ userId: issuer.id });
+      assert.equal(
+        await prisma.session.findUnique({ where: { id: derived.session.id } }),
+        null,
+        operation,
+      );
+      assert.equal(await sessionFor(derivedCookie), null, `${operation}: old cookie is anonymous`);
+      const anonymous = await app.fetch(request("/get-session", undefined, derivedCookie, "GET"));
+      assert.equal(anonymous.status, 200);
+      assert.equal(await anonymous.json(), null, `${operation}: HTTP request is anonymous`);
+      assert.equal(
+        (await sessionFor(targetCookie)).user.id,
+        target.id,
+        "ordinary target session survives",
+      );
+      if (operation === "setRole") {
+        assert.equal(
+          (await sessionFor(issuerCookie)).user.role,
+          "user",
+          "demotion keeps ordinary sessions",
+        );
+      } else assert.equal(await sessionFor(issuerCookie), null);
+    }
+    console.log(
+      "admin plugin: empty HTTP allowlist, paths/methods/fields unchanged, invite/profile work, derived sessions revoked by archive/remove/demotion passed.",
+    );
+  } finally {
+    await prisma.session.deleteMany({ where: { impersonatedBy: { in: created } } });
+    await prisma.user.deleteMany({ where: { id: { in: created } } });
+    await prisma.$disconnect();
+  }
+}
+
 async function main() {
   if (process.argv[2] === "--runtime-child") {
     assert.equal(process.env.RUNTIME_OPERATIONS_CHILD, "owned-disposable-services");
@@ -943,6 +1163,7 @@ async function main() {
     assert.equal(process.env.RUNTIME_OPERATIONS_CHILD, "owned-disposable-services");
     if (process.argv[3] === "password-signin-race") await passwordSignInRaceCheck();
     else if (process.argv[3] === "invite-race") await inviteRaceCheck();
+    else if (process.argv[3] === "admin-gate") await adminPluginGateCheck();
     else throw new Error("Unknown auth child");
     return;
   }
@@ -1051,7 +1272,7 @@ async function main() {
       encoding: "utf8",
     });
     process.stdout.write(result);
-    for (const child of ["invite-race", "password-signin-race"]) {
+    for (const child of ["invite-race", "password-signin-race", "admin-gate"]) {
       const authResult = execFileSync(
         process.execPath,
         ["--import", "tsx", file, "--auth-child", child],
