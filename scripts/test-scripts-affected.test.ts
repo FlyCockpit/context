@@ -137,6 +137,9 @@ describe("the mapping", () => {
       ["scripts/docker-entrypoint.sh", ["deploy"]],
       ["scripts/build-commit.mjs", ["deploy"]],
       ["scripts/deploy-check.test.mjs", ["deploy"]],
+      ["scripts/release-workflow.test.mjs", ["deploy"]],
+      [".github/workflows/release.yml", ["deploy"]],
+      [".trivyignore.yaml", ["deploy"]],
     ] as const) {
       assert.deepEqual(selected([path]), [...suites].sort(), path);
     }

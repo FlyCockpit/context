@@ -79,7 +79,14 @@ export const RULES: readonly Rule[] = [
   // a trace on Linux cannot see.
   { paths: ["scripts/backup/", "scripts/backup-heartbeat.mjs", "Dockerfile"], suites: ["backup"] },
   {
-    paths: ["scripts/build-commit.", "scripts/deploy-check.", "scripts/docker-entrypoint."],
+    paths: [
+      "scripts/build-commit.",
+      "scripts/deploy-check.",
+      "scripts/docker-entrypoint.",
+      "scripts/release-workflow.",
+      ".github/workflows/release.yml",
+      ".trivyignore.yaml",
+    ],
     suites: ["deploy"],
   },
   // Never read by the three suites. Files under scripts/ are named one by
@@ -159,7 +166,6 @@ export const RULES: readonly Rule[] = [
       ".gitattributes",
       ".gitignore",
       ".oxlintrc.json",
-      ".trivyignore.yaml",
       "AGENTS.md",
       "CHANGELOG.md",
       "CLAUDE.md",
