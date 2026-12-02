@@ -1,4 +1,6 @@
 # Manual, versioned app container and GitHub releases.
+# `dry_run: true` runs every check and native image build without publishing
+# anything (no push, tag, GitHub release or write permission).
 name: Release
 
 on:
@@ -8,12 +10,17 @@ on:
         description: SemVer version to publish, for example 1.0.0 (optional v prefix).
         required: true
         type: string
+      dry_run:
+        description: Run every check and image build without publishing images, tags or a GitHub release.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: release${{ inputs.dry_run && '-dry-run' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -26,6 +33,15 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       image_tag: ${{ steps.release.outputs.image_tag }}
     steps:
+      - name: Record run mode
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            echo "Dry run: this run publishes nothing (no image, tag or GitHub release)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Release run: this is not a dry run." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -52,8 +68,10 @@ jobs:
           }
           appendFileSync(process.env.GITHUB_OUTPUT, `tag=v${version}\nversion=${version}\nimage_tag=${version}\n`);
           NODE
+      # A dry run also accepts an undated (Unreleased) section and a version that is already released.
       - name: Require matching package versions, dated CHANGELOG notes, and an unused tag
         env:
+          DRY_RUN: ${{ inputs.dry_run }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
@@ -80,7 +98,8 @@ jobs:
           });
           if (start === -1) throw new Error(`Missing CHANGELOG.md section for ${version}.`);
           const headingSuffix = headingLine.trim();
-          if (/\bunreleased\b/i.test(headingSuffix) || !/^(?:[-—–]\s*)?\d{4}-\d{2}-\d{2}(?:\s|$)/.test(headingSuffix)) {
+          const dated = !/\bunreleased\b/i.test(headingSuffix) && /^(?:[-—–]\s*)?\d{4}-\d{2}-\d{2}(?:\s|$)/.test(headingSuffix);
+          if (process.env.DRY_RUN !== 'true' && !dated) {
             throw new Error(`CHANGELOG.md heading for ${version} must be dated (YYYY-MM-DD, not Unreleased).`);
           }
           let end = start + 1;
@@ -89,6 +108,10 @@ jobs:
             throw new Error(`Empty CHANGELOG.md section for ${version}.`);
           }
           NODE
+          if [ "$DRY_RUN" = true ]; then
+            echo "Dry run: skipping the unused release and tag check."
+            exit 0
+          fi
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::error::Release $RELEASE_TAG already exists; bump the version instead of republishing."
             exit 1
@@ -121,6 +144,7 @@ jobs:
   build-container:
     name: Build app container (${{ matrix.platform }})
     needs: [validate, node-checks]
+    if: ${{ !inputs.dry_run }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
@@ -207,9 +231,82 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Dry-run mirror of build-container: same runners, Dockerfile, labels, build
+  # args and Trivy scan, but loaded locally with a read-only token, no GHCR login,
+  # no layer-cache export and no build-record upload. The only things a dry run
+  # stores are Actions caches (pnpm store, Trivy binary and database).
+  build-container-dry-run:
+    name: Build app container (${{ matrix.platform }}, dry run)
+    needs: [validate, node-checks]
+    if: ${{ inputs.dry_run }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            arch: arm64
+            # GitHub has no ubuntu-latest arm64 label; this is the matching image as of 2026-11.
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Compute apt cache-bust date
+        id: apt-date
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+      - name: Build ${{ matrix.arch }} image locally
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          # The action uploads a .dockerbuild artifact by default.
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: false
+          load: true
+          tags: context-dry-run-${{ matrix.arch }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/FlyCockpit/context
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.validate.outputs.version }}
+          build-args: |
+            BUILD_VERSION=${{ github.sha }}
+            IMAGE_VERSION=${{ needs.validate.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            APT_CACHE_DATE=${{ steps.apt-date.outputs.date }}
+          cache-from: type=gha,scope=release-app-${{ matrix.arch }}
+          provenance: false
+      - name: Reclaim ephemeral Buildx cache before Trivy
+        run: |
+          set -euo pipefail
+          docker buildx prune -f --max-used-space 512MB || docker builder prune -f
+      - name: Scan ${{ matrix.arch }} image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: context-dry-run-${{ matrix.arch }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          ignore-unfixed: true
+          # Dated, path-scoped accepted findings (docs/hosting.md).
+          trivyignores: .trivyignore.yaml
+          format: table
+          # Security release: updates vulnerable scanner dependencies.
+          version: v0.76.2
+
   publish-container:
     name: Publish app container
     needs: [validate, build-container]
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -261,6 +358,7 @@ jobs:
   github-release:
     name: Publish GitHub release
     needs: [validate, publish-container]
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
