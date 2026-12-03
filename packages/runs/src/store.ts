@@ -3,6 +3,7 @@ import prisma, { type Prisma } from "@cockpit-context/db";
 import { withRepositoryLock } from "@cockpit-context/repos";
 
 import type { RunFailure, RunKind, RunStatus, TurnRole } from "./events";
+import { runFailureFromJson } from "./failure";
 import { summarizeCheckoutJob } from "./job-definitions";
 
 /**
@@ -163,6 +164,8 @@ export interface RunRecord {
   status: RunStatus;
   stopReason: string | null;
   error: string | null;
+  /** The client-safe failure (allowlisted again on read); null when none was saved. */
+  failure: RunFailure | null;
   answer: string | null;
   iterations: number;
   inputTokens: number;
@@ -383,6 +386,7 @@ const runSelect = {
   status: true,
   stopReason: true,
   error: true,
+  failure: true,
   answer: true,
   iterations: true,
   inputTokens: true,
@@ -597,7 +601,12 @@ export const prismaRunStore: RunStore = {
       select: runSelect,
     });
     if (!row) return null;
-    return { ...row, kind: fromDbKind(row.kind), status: fromDbStatus(row.status) };
+    return {
+      ...row,
+      kind: fromDbKind(row.kind),
+      status: fromDbStatus(row.status),
+      failure: runFailureFromJson(row.failure),
+    };
   },
 
   async insertTurn(turn) {

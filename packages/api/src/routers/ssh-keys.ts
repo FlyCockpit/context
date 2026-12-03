@@ -3,6 +3,7 @@ import {
   deleteSshKey,
   generateSshKey,
   importSshKey,
+  isWeakRsaKeyLine,
   type SshKeyView,
   sshKeyPublicSelect,
 } from "@cockpit-context/repos";
@@ -33,6 +34,8 @@ function serializeKey(key: SshKeyView) {
     fingerprint: key.fingerprint,
     createdAt: key.createdAt,
     lastUsedAt: key.lastUsedAt,
+    /** An RSA key under 2048 bits, stored before that minimum: kept but never used. */
+    weak: isWeakRsaKeyLine(key.publicKey),
   };
 }
 

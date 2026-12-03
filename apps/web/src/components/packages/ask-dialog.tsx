@@ -318,7 +318,7 @@ function AskFailure({
           </div>
         </div>
       ) : null}
-      {reason === "HOST_KEY_UNCONFIRMED" ? (
+      {reason === "HOST_KEY_UNCONFIRMED" || reason === "HOST_KEY_WEAK_RSA" ? (
         <Link
           to="/$lang/access/known-hosts"
           params={{ lang }}

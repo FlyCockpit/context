@@ -6,6 +6,7 @@ import { type HostResolver, resolvePublicAddress } from "./address-policy";
 import { RepoError } from "./errors";
 import type { GitNetwork } from "./git-exec";
 import { trustedHostKeys } from "./known-hosts";
+import { MIN_RSA_BITS } from "./openssh";
 import { makeInvocationTmpDir, removeInsideDataDir } from "./paths";
 import type { ParsedRemote } from "./remote-url";
 import { loadSshPrivateKey } from "./ssh-keys";
@@ -61,6 +62,8 @@ export function sshCommand(input: {
     "IdentitiesOnly=yes",
     "IdentityAgent=none",
     "StrictHostKeyChecking=yes",
+    // Defense in depth for the app-side RSA checks: OpenSSH's default is 1024.
+    `RequiredRSASize=${MIN_RSA_BITS}`,
     `UserKnownHostsFile=${input.knownHostsFile}`,
     "GlobalKnownHostsFile=/dev/null",
     `HostKeyAlias=${input.hostKeyAlias}`,
@@ -110,11 +113,18 @@ export async function withGitNetwork<T>(
   if (!spec.ownerId || (!spec.sshKeyId && !spec.privateKey)) {
     throw new RepoError("SSH_KEY_REQUIRED", "SSH remotes need an SSH key.");
   }
-  const keys = await trustedHostKeys({
+  const { keys, weakSkipped } = await trustedHostKeys({
     ownerId: spec.ownerId,
     host: remote.host,
     port: remote.port,
   });
+  if (keys.length === 0 && weakSkipped > 0) {
+    throw new RepoError(
+      "HOST_KEY_WEAK_RSA",
+      `The confirmed host keys for ${hostKeyAlias(remote.host, remote.port)} are RSA under ${MIN_RSA_BITS} bits; confirm a stronger one.`,
+      { host: remote.host, port: remote.port },
+    );
+  }
   if (keys.length === 0) {
     throw new RepoError(
       "HOST_KEY_UNCONFIRMED",

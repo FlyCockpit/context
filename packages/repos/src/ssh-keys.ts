@@ -4,7 +4,7 @@ import prisma, { type Prisma } from "@cockpit-context/db";
 
 import { encryptionKeyring } from "./config";
 import { RepoError } from "./errors";
-import { encodeEd25519 } from "./openssh";
+import { encodeEd25519, isWeakRsaKeyLine, MIN_RSA_BITS } from "./openssh";
 import { decryptSshPrivateKey, encryptSshPrivateKey, sshKeyNeedsRotation } from "./ssh-key-crypto";
 import { normalizeImportedPrivateKey } from "./ssh-tools";
 
@@ -185,6 +185,7 @@ export async function deleteSshKey(input: { ownerId: string; keyId: string }): P
 const sshKeySecretSelect = {
   id: true,
   ownerId: true,
+  publicKey: true,
   keyVersion: true,
   nonce: true,
   authTag: true,
@@ -206,6 +207,13 @@ export async function loadSshPrivateKey(input: {
     select: sshKeySecretSelect,
   });
   if (!row) throw new RepoError("SSH_KEY_NOT_FOUND", "SSH key not found.");
+  // Stored before the RSA minimum: kept (never deleted) but no longer used.
+  if (isWeakRsaKeyLine(row.publicKey)) {
+    throw new RepoError(
+      "SSH_KEY_WEAK_RSA",
+      `This stored RSA key is under ${MIN_RSA_BITS} bits; its owner must replace it.`,
+    );
+  }
   const keyring = encryptionKeyring();
   const identity = { ownerId: row.ownerId, keyId: row.id };
   const plaintext = decryptSshPrivateKey(row, identity, keyring);

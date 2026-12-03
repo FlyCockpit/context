@@ -323,3 +323,28 @@ it("lets the owner approve an SSH proposal with a one-time key without persistin
   expect(writes).not.toContain("NORMALIZED");
   expect(budget.keys).toContain("rl:ssh-keys-write:user:user-a");
 });
+
+it("refuses to approve with a one-time RSA key under 2048 bits, creating and cloning nothing", async () => {
+  vi.clearAllMocks();
+  db.packageProposal.findFirst.mockResolvedValue(proposalRow());
+  db.package.findFirst.mockResolvedValue(null);
+  db.packageProposal.updateMany.mockResolvedValue({ count: 1 });
+  validateRemoteUrl.mockResolvedValue({ kind: "ssh", remoteUrl: "git@example.com:me/requests" });
+  vi.mocked(repos.normalizeImportedPrivateKey).mockRejectedValueOnce(
+    new repos.RepoError("SSH_KEY_WEAK_RSA", "PASTED_SENTINEL"),
+  );
+  await expect(
+    client().approve({
+      id: "prop-1",
+      gitUrl: "git@example.com:me/requests",
+      oneTimeKey: { privateKey: "PASTED_SENTINEL" },
+    }),
+  ).rejects.toSatisfy((error: ORPCError<string, { reason: string }>) => {
+    expect(error.data.reason).toBe("SSH_KEY_WEAK_RSA");
+    expect(JSON.stringify(error)).not.toContain("PASTED_SENTINEL");
+    return true;
+  });
+  expect(repos.createSnapshotRepositoryRow).not.toHaveBeenCalled();
+  expect(repos.cloneRepository).not.toHaveBeenCalled();
+  expect(db.package.create).not.toHaveBeenCalled();
+});

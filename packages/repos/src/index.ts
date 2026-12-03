@@ -39,7 +39,14 @@ export {
 } from "./known-hosts";
 export { isLockQueued, REQUEST_LOCK_WAIT_MS, withLock, withRepositoryLock } from "./locks";
 export { fetchNpmGitHead } from "./npm-registry";
-export type { PublicKey, SupportedKeyType } from "./openssh";
+export {
+  isWeakRsaKey,
+  isWeakRsaKeyLine,
+  MIN_RSA_BITS,
+  type PublicKey,
+  rsaModulusBits,
+  type SupportedKeyType,
+} from "./openssh";
 export {
   ECOSYSTEMS,
   type Ecosystem,

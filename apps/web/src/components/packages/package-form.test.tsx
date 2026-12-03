@@ -158,3 +158,19 @@ describe("showRefusalAtField", () => {
     expect(setFieldError).not.toHaveBeenCalled();
   });
 });
+
+describe("weak SSH key refusals", () => {
+  it.each(["sshKeyId", "privateKey"] as const)(
+    "shows the error at the visible %s field",
+    (field) => {
+      vi.stubGlobal("requestAnimationFrame", vi.fn());
+      const element = {
+        querySelector: (selector: string) => (selector === `[id$="-${field}"]` ? {} : null),
+      } as unknown as HTMLElement;
+      const setFieldError = vi.fn();
+      expect(showRefusalAtField({ reason: "SSH_KEY_WEAK_RSA" }, element, setFieldError)).toBe(true);
+      expect(setFieldError).toHaveBeenCalledWith(field, "friendly:SSH_KEY_WEAK_RSA");
+      vi.unstubAllGlobals();
+    },
+  );
+});

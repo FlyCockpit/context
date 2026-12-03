@@ -172,6 +172,8 @@ export interface RunSnapshot {
   answer: string | null;
   stopReason: string | null;
   error: string | null;
+  /** The client-safe reason a run ended without an answer (a RepoError code and allowlisted details). */
+  failure: RunFailure | null;
   iterations: number;
   usage: RunUsageView;
 }
@@ -1079,6 +1081,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
       answer: null,
       stopReason: null,
       error,
+      failure: null,
       iterations: run.iterations,
       usage: usageView(liveUsage(run)),
     };
@@ -1289,6 +1292,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
         answer: fields.answer ?? null,
         stopReason: fields.stopReason ?? null,
         error: fields.error ?? null,
+        failure: fields.failure ?? null,
         iterations,
         usage: usageView(usage),
       };
@@ -1416,6 +1420,8 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
         return await finish("failed", {
           stopReason: known?.stopReason ?? "checkout-failed",
           error: isRepoError(error) ? `${error.code}: ${error.message}` : errorText(error),
+          // e.g. a blobless checkout that must fetch with a key refused as weak.
+          failure: runFailureFrom(error),
         });
       }
       const { checkout, path } = prepared;
@@ -2158,6 +2164,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
       answer: row.answer,
       stopReason: row.stopReason,
       error: row.error,
+      failure: row.failure,
       iterations: current?.iterations ?? row.iterations,
       usage: current
         ? usageView(liveUsage(current))

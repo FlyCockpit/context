@@ -355,6 +355,7 @@ const FIELD_BY_REASON: Readonly<Record<string, keyof PackageFormValues>> = {
   PRIVATE_ADDRESS: "gitUrl",
   HOST_UNRESOLVABLE: "gitUrl",
   HOST_KEY_UNCONFIRMED: "gitUrl",
+  SSH_KEY_WEAK_RSA: "sshKeyId",
   SSH_KEY_REQUIRED: "sshKeyId",
   SSH_KEY_NOT_FOUND: "sshKeyId",
   SSH_KEY_UNREADABLE: "sshKeyId",

@@ -233,6 +233,8 @@
       }
     },
     "sshKeys": {
+      "weakBadge": "Too weak: not used",
+      "weakHelp": "Generate a new key or import an Ed25519 or RSA key of at least 2048 bits, add its public half to the git host, choose it on each package that used this key, then delete this key.",
       "title": "SSH keys",
       "description": "Cockpit Context clones private repositories over SSH. Add a key’s public half to your git host as a read-only deploy key.",
       "loadFailed": "Couldn’t load your SSH keys.",
@@ -269,7 +271,7 @@
       "import": {
         "open": "Import key",
         "title": "Import an SSH key",
-        "description": "Paste an OpenSSH or PEM private key. Cockpit Context re-encrypts it under its own key and never shows it again.",
+        "description": "Paste an OpenSSH or PEM private key. RSA keys need at least 2048 bits. Cockpit Context re-encrypts it under its own key and never shows it again.",
         "submit": "Import",
         "pending": "Importing…",
         "failed": "Couldn’t import the key. Try again.",
@@ -303,6 +305,8 @@
       }
     },
     "knownHosts": {
+      "weakBadge": "Too weak: not trusted",
+      "weakHelp": "Scan the host again, confirm a stronger key, then delete this one.",
       "title": "Known hosts",
       "description": "Before Cockpit Context clones from a self-hosted git server over SSH, you confirm that server’s host key.",
       "loadFailed": "Couldn’t load your known hosts.",
@@ -559,6 +563,8 @@
       "syncFailedNext": "Choose Update with SSH key to try again."
     },
     "repositoryFailure": {
+      "weakSshKey": "This package’s SSH key is RSA under 2048 bits, which is no longer used. Add a stronger key in Access → SSH keys, add it to the git host, and edit the package to choose it.",
+      "weakHostKey": "This git host’s confirmed SSH key is RSA under 2048 bits, which is no longer trusted. Scan it again in Access → Known hosts and confirm a stronger key, then choose Fetch latest.",
       "auth": "The git host refused access. If the repository is private, edit the package to choose an SSH key whose public half is a deploy key on the host; the next question clones it again.",
       "notFound": "The git host couldn’t find that repository, or it’s private. Check the git URL for typos and edit the package to fix it; for a private repository, use its SSH URL with an SSH key. The next question clones it again.",
       "unreachable": "This server couldn’t reach the git host. Check the host name in the git URL, or try again later with Fetch latest.",

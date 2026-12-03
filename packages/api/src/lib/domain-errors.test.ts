@@ -30,11 +30,26 @@ describe("domainErrorToOrpc", () => {
         new RepoError("HOST_KEY_UNCONFIRMED", "confirm", { host: "git.example.com", port: 2222 }),
       )?.data,
     ).toEqual({ reason: "HOST_KEY_UNCONFIRMED", host: "git.example.com", port: 2222 });
+    expect(
+      domainErrorToOrpc(
+        new RepoError("HOST_KEY_WEAK_RSA", "weak", { host: "git.example.com", port: 2222 }),
+      )?.data,
+    ).toEqual({ reason: "HOST_KEY_WEAK_RSA", host: "git.example.com", port: 2222 });
     const tags = Array.from({ length: 15 }, (_, index) => `v1.${index}.0`);
     const data = domainErrorToOrpc(
       new RepoError("VERSION_NOT_FOUND", "none", { nearestTags: tags }),
     )?.data;
     expect(data?.nearestTags).toHaveLength(10);
+  });
+
+  it("maps weak RSA keys to a fixed sentence that says what to do", () => {
+    const user = domainErrorToOrpc(new RepoError("SSH_KEY_WEAK_RSA", "1024 bits"));
+    expect(user?.code).toBe("BAD_REQUEST");
+    expect(user?.data).toEqual({ reason: "SSH_KEY_WEAK_RSA" });
+    expect(user?.message).toMatch(/2048 bits.*Replace/);
+    const host = domainErrorToOrpc(new RepoError("HOST_KEY_WEAK_RSA", "1024 bits"));
+    expect(host?.code).toBe("PRECONDITION_FAILED");
+    expect(host?.message).toMatch(/2048 bits.*Confirm/);
   });
 
   it("maps run-engine errors", () => {

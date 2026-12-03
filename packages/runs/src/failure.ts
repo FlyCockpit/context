@@ -16,7 +16,7 @@ export function runFailureFrom(error: unknown): RunFailure | null {
   if (error.details.nearestTags?.length) {
     failure.nearestTags = error.details.nearestTags.slice(0, MAX_NEAREST_TAGS);
   }
-  if (error.code === "HOST_KEY_UNCONFIRMED") {
+  if (error.code === "HOST_KEY_UNCONFIRMED" || error.code === "HOST_KEY_WEAK_RSA") {
     if (error.details.host) failure.host = error.details.host;
     if (error.details.port) failure.port = error.details.port;
   }

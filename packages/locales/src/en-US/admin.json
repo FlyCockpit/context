@@ -51,6 +51,13 @@
     "jobFailedTitle": "Seed failed"
   },
   "overview": {
+    "weakRsa": {
+      "sshKeys_one": "{{count}} SSH key",
+      "sshKeys_other": "{{count}} SSH keys",
+      "knownHosts_one": "{{count}} confirmed host key",
+      "knownHosts_other": "{{count}} confirmed host keys",
+      "notice": "{{sshKeys}} and {{knownHosts}} are RSA under 2048 bits. They are kept but no longer used, so clones that need them fail. Each owner sees theirs marked in Access → SSH keys and Known hosts and must replace them."
+    },
     "title": "Admin overview",
     "description": "Manage users, storage, background jobs and settings.",
     "hint": {
@@ -400,6 +407,8 @@
     "snapshotsOverCap": "Storage exceeds the cap. Automatic pruning preserves snapshot clones; remove snapshots manually or raise the cap if pruning cannot free enough space.",
     "snapshotDeleteWarning": "This snapshot cannot be restored without the owner’s SSH key.",
     "repositoryFailure": {
+      "weakSshKey": "The package owner must replace its RSA SSH key under 2048 bits with a stronger key and choose it on the package.",
+      "weakHostKey": "The package owner must scan the git host again and confirm a stronger host key.",
       "auth": "The git host refused access. A private repository’s owner needs a working SSH deploy key on the package.",
       "notFound": "The git host couldn’t find the repository, or it’s private. A package owner should check its git URL for typos.",
       "unreachable": "This server couldn’t reach the git host. Check the server’s DNS and outbound network.",

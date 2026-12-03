@@ -72,6 +72,65 @@ export function parsePublicKey(keyType: string, base64Blob: string): PublicKey |
   return { keyType, publicKey: base64Blob, fingerprint: fingerprintOf(base64Blob) };
 }
 
+/**
+ * The smallest RSA modulus we accept, in bits (NIST SP 800-131A; OpenSSH's own
+ * `RequiredRSASize` default is only 1024). Keys below it are refused when they
+ * enter (import, host-key confirmation) and skipped when a stored one would be
+ * used. Every git ssh invocation also passes `RequiredRSASize` with this value.
+ */
+export const MIN_RSA_BITS = 2048;
+
+/**
+ * The modulus size of an `ssh-rsa` public key blob (base64), or null when the
+ * blob is not a well-formed RSA key. The blob is exactly `string "ssh-rsa"`,
+ * `mpint e`, `mpint n` with nothing after; mpints are big-endian two's
+ * complement, so both must be non-empty, positive and minimal (one leading
+ * zero byte only as the sign pad before a high bit), and `e` must be odd and
+ * at least 3.
+ */
+export function rsaModulusBits(base64Blob: string): number | null {
+  const blob = Buffer.from(base64Blob, "base64");
+  let offset = 0;
+  const next = (): Buffer | null => {
+    if (offset + 4 > blob.length) return null;
+    const length = blob.readUInt32BE(offset);
+    if (offset + 4 + length > blob.length) return null;
+    const value = blob.subarray(offset + 4, offset + 4 + length);
+    offset += 4 + length;
+    return value;
+  };
+  const positive = (value: Buffer | null): Buffer | null => {
+    if (!value || value.length === 0 || (value[0]! & 0x80) !== 0) return null;
+    if (value[0] !== 0) return value;
+    // A leading zero is only the sign pad of a value whose next byte has the high bit set.
+    return value.length > 1 && (value[1]! & 0x80) !== 0 ? value.subarray(1) : null;
+  };
+  const type = next();
+  if (type?.toString("latin1") !== "ssh-rsa") return null;
+  const exponent = positive(next());
+  const modulus = positive(next());
+  if (!exponent || !modulus || offset !== blob.length) return null;
+  const lastExponentByte = exponent[exponent.length - 1]!;
+  if ((lastExponentByte & 1) === 0 || (exponent.length === 1 && lastExponentByte < 3)) return null;
+  return (modulus.length - 1) * 8 + (32 - Math.clz32(modulus[0]!));
+}
+
+/**
+ * True for an `ssh-rsa` key whose modulus is under {@link MIN_RSA_BITS} (or
+ * unreadable). Other key types are never weak by this rule.
+ */
+export function isWeakRsaKey(keyType: string, base64Blob: string): boolean {
+  if (keyType !== "ssh-rsa") return false;
+  const bits = rsaModulusBits(base64Blob);
+  return bits === null || bits < MIN_RSA_BITS;
+}
+
+/** {@link isWeakRsaKey} for a stored one-line public key (`type base64 [comment]`). */
+export function isWeakRsaKeyLine(line: string): boolean {
+  const [keyType = "", blob = ""] = line.trim().split(/\s+/);
+  return isWeakRsaKey(keyType, blob);
+}
+
 /** Parse a one-line OpenSSH public key (`type base64 [comment]`). */
 export function parsePublicKeyLine(line: string): PublicKey | null {
   const [keyType = "", blob = ""] = line.trim().split(/\s+/);

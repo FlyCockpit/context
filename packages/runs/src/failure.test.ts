@@ -35,6 +35,14 @@ describe("runFailureFrom", () => {
       host: "h",
       port: 22,
     });
+    expect(runFailureFrom(repoError("HOST_KEY_WEAK_RSA", { host: "h", port: 2222 }))).toEqual({
+      reason: "HOST_KEY_WEAK_RSA",
+      host: "h",
+      port: 2222,
+    });
+    expect(runFailureFrom(repoError("SSH_KEY_WEAK_RSA", { host: "h", port: 22 }))).toEqual({
+      reason: "SSH_KEY_WEAK_RSA",
+    });
   });
 
   it("has no detail for anything but a RepoError", () => {

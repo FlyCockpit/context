@@ -1,3 +1,5 @@
+import { generateKeyPairSync } from "node:crypto";
+
 import { createRouterClient, ORPCError } from "@orpc/server";
 import type { MockInstance } from "vitest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,6 +34,24 @@ const confirmKnownHost = repos.confirmKnownHost as unknown as MockInstance;
 const deleteKnownHost = repos.deleteKnownHost as unknown as MockInstance;
 
 const NOW = new Date("2026-10-01T00:00:00Z");
+
+/** A 1024-bit `ssh-rsa` public key blob, built from a fresh Node RSA key. */
+const WEAK_RSA_BLOB = (() => {
+  const { publicKey } = generateKeyPairSync("rsa", { modulusLength: 1024 });
+  const jwk = publicKey.export({ format: "jwk" });
+  const field = (body: Buffer) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(body.length);
+    return Buffer.concat([length, body]);
+  };
+  const mpint = (value: Buffer) =>
+    field(value[0]! & 0x80 ? Buffer.concat([Buffer.from([0]), value]) : value);
+  return Buffer.concat([
+    field(Buffer.from("ssh-rsa")),
+    mpint(Buffer.from(jwk.e ?? "", "base64url")),
+    mpint(Buffer.from(jwk.n ?? "", "base64url")),
+  ]).toString("base64");
+})();
 
 const hostRow = {
   id: "kh-1",
@@ -82,6 +102,40 @@ describe("knownHostsRouter", () => {
     expect(args.where).toEqual({ AND: [{ ownerId: "user-a" }] });
     expect(args.select).toEqual(repos.knownHostSelect);
     expect(result.items[0]).not.toHaveProperty("ownerId");
+    expect(result.items[0]?.weak).toBe(false);
+  });
+
+  it("flags a confirmed RSA host key under 2048 bits as weak, without hiding it", async () => {
+    db.knownHost.findMany.mockResolvedValue([
+      { ...hostRow, keyType: "ssh-rsa", publicKey: WEAK_RSA_BLOB },
+    ]);
+    const result = await client().list({});
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]?.weak).toBe(true);
+  });
+
+  it("refuses to confirm a weak RSA host key, naming the host to rescan", async () => {
+    confirmKnownHost.mockRejectedValue(
+      new repos.RepoError("HOST_KEY_WEAK_RSA", "weak", { host: "git.example.com", port: 2222 }),
+    );
+    await expect(
+      client().confirm({
+        host: "git.example.com",
+        port: 2222,
+        keyType: "ssh-rsa",
+        publicKey: WEAK_RSA_BLOB,
+      }),
+    ).rejects.toSatisfy(
+      (error: ORPCError<string, { reason: string; host?: string; port?: number }>) => {
+        expect(error.code).toBe("PRECONDITION_FAILED");
+        expect(error.data).toEqual({
+          reason: "HOST_KEY_WEAK_RSA",
+          host: "git.example.com",
+          port: 2222,
+        });
+        return true;
+      },
+    );
   });
 
   it("scans through the git layer's address checks and returns fingerprints", async () => {

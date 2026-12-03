@@ -8,7 +8,8 @@ vi.mock("@cockpit-context/db", async () => {
 vi.mock("./config", () => ({ dataDir: () => "/unused", gitHostAllowlist: () => [] }));
 
 const { default: prisma } = await import("@cockpit-context/db");
-const { fingerprintOf } = await import("./openssh");
+const { fingerprintOf, isWeakRsaKey } = await import("./openssh");
+const { rsaPublicBlob } = await import("./test-support/rsa-keys");
 const knownHosts = await import("./known-hosts");
 
 const db = prisma as unknown as {
@@ -33,6 +34,12 @@ describe("PINNED_HOST_KEYS", () => {
     }
   });
 
+  it("pins no RSA host key under the 2048-bit minimum", () => {
+    for (const [host, keys] of Object.entries(knownHosts.PINNED_HOST_KEYS)) {
+      for (const key of keys) expect(isWeakRsaKey(key.keyType, key.publicKey), host).toBe(false);
+    }
+  });
+
   it("applies to port 22 only", () => {
     expect(knownHosts.pinnedHostKeys("GitHub.com", 22)).toHaveLength(3);
     expect(knownHosts.pinnedHostKeys("github.com", 443)).toEqual([]);
@@ -48,13 +55,91 @@ describe("trustedHostKeys", () => {
       host: "GitLab.com",
       port: 22,
     });
-    expect(keys).toHaveLength(4);
+    expect(keys).toEqual({ keys: expect.any(Array), weakSkipped: 0 });
+    expect(keys.keys).toHaveLength(4);
     expect(db.knownHost.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { ownerId: "user-1", host: "gitlab.com", port: 22 },
-        take: 20,
+        take: 100,
       }),
     );
+  });
+});
+
+describe("trustedHostKeys with RSA keys confirmed before the 2048-bit minimum", () => {
+  it("skips weak confirmed RSA keys, keeps strong ones, and counts what it skipped", async () => {
+    const weak = rsaPublicBlob(1024);
+    const strong = rsaPublicBlob(2048);
+    db.knownHost.findMany.mockResolvedValue([
+      { keyType: "ssh-rsa", publicKey: weak },
+      { keyType: "ssh-rsa", publicKey: strong },
+    ]);
+    const result = await knownHosts.trustedHostKeys({
+      ownerId: "user-1",
+      host: "git.example.com",
+      port: 22,
+    });
+    expect(result).toEqual({
+      keys: [{ keyType: "ssh-rsa", publicKey: strong }],
+      weakSkipped: 1,
+    });
+  });
+
+  it("pages past any number of legacy weak keys to a stronger key confirmed after them", async () => {
+    const weak = rsaPublicBlob(1024);
+    const strong = rsaPublicBlob(2048);
+    const weakPage = Array.from({ length: 100 }, (_, index) => ({
+      id: `w${String(index).padStart(3, "0")}`,
+      keyType: "ssh-rsa",
+      publicKey: weak,
+    }));
+    db.knownHost.findMany
+      .mockResolvedValueOnce(weakPage)
+      .mockResolvedValueOnce([{ id: "x001", keyType: "ssh-rsa", publicKey: strong }]);
+    const result = await knownHosts.trustedHostKeys({
+      ownerId: "user-1",
+      host: "git.example.com",
+      port: 22,
+    });
+    expect(result).toEqual({ keys: [{ keyType: "ssh-rsa", publicKey: strong }], weakSkipped: 100 });
+    expect(db.knownHost.findMany).toHaveBeenCalledTimes(2);
+    expect(db.knownHost.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { ownerId: "user-1", host: "git.example.com", port: 22, id: { gt: "w099" } },
+        orderBy: { id: "asc" },
+        take: 100,
+      }),
+    );
+  });
+
+  it("stops reading once it has 20 usable keys", async () => {
+    const strong = rsaPublicBlob(2048);
+    db.knownHost.findMany.mockResolvedValueOnce(
+      Array.from({ length: 100 }, (_, index) => ({
+        id: `s${String(index).padStart(3, "0")}`,
+        keyType: "ssh-rsa",
+        publicKey: strong,
+      })),
+    );
+    const result = await knownHosts.trustedHostKeys({
+      ownerId: "user-1",
+      host: "git.example.com",
+      port: 22,
+    });
+    expect(result.keys).toHaveLength(20);
+    expect(db.knownHost.findMany).toHaveBeenCalledOnce();
+  });
+
+  it("reports no usable keys when every confirmed key is weak", async () => {
+    db.knownHost.findMany.mockResolvedValue([
+      { keyType: "ssh-rsa", publicKey: rsaPublicBlob(1024) },
+    ]);
+    const result = await knownHosts.trustedHostKeys({
+      ownerId: "user-1",
+      host: "git.example.com",
+      port: 22,
+    });
+    expect(result).toEqual({ keys: [], weakSkipped: 1 });
   });
 });
 
@@ -121,6 +206,38 @@ describe("scanKnownHost", () => {
       ),
     ).rejects.toMatchObject({ code: "HOST_SCAN_FAILED" });
   });
+
+  it("never offers RSA host keys under 2048 bits for confirmation", async () => {
+    const weakBlob = rsaPublicBlob(1024);
+    const weak = {
+      keyType: "ssh-rsa" as const,
+      publicKey: weakBlob,
+      fingerprint: fingerprintOf(weakBlob),
+    };
+    const result = await knownHosts.scanKnownHost(
+      { host: "git.example.com" },
+      { resolver: async () => ["140.82.112.9"], scan: async () => [weak, scanned] },
+    );
+    expect(result.keys).toEqual([scanned]);
+  });
+
+  it("explains a host that offered only weak RSA host keys", async () => {
+    const weakBlob = rsaPublicBlob(1024);
+    const weak = {
+      keyType: "ssh-rsa" as const,
+      publicKey: weakBlob,
+      fingerprint: fingerprintOf(weakBlob),
+    };
+    await expect(
+      knownHosts.scanKnownHost(
+        { host: "git.example.com", port: 2222 },
+        { resolver: async () => ["140.82.112.9"], scan: async () => [weak] },
+      ),
+    ).rejects.toMatchObject({
+      code: "HOST_KEY_WEAK_RSA",
+      details: { host: "git.example.com", port: 2222 },
+    });
+  });
 });
 
 describe("confirmKnownHost", () => {
@@ -157,6 +274,29 @@ describe("confirmKnownHost", () => {
       }),
     ).rejects.toMatchObject({ code: "INVALID_HOST" });
     expect(db.knownHost.upsert).not.toHaveBeenCalled();
+  });
+
+  it("refuses an RSA host key under 2048 bits and stores nothing", async () => {
+    await expect(
+      knownHosts.confirmKnownHost({
+        ownerId: "user-1",
+        host: "git.example.com",
+        keyType: "ssh-rsa",
+        publicKey: rsaPublicBlob(1024),
+      }),
+    ).rejects.toMatchObject({ code: "HOST_KEY_WEAK_RSA" });
+    expect(db.knownHost.upsert).not.toHaveBeenCalled();
+  });
+
+  it("accepts a 2048-bit RSA host key", async () => {
+    db.knownHost.upsert.mockResolvedValue({ id: "h1" });
+    await knownHosts.confirmKnownHost({
+      ownerId: "user-1",
+      host: "git.example.com",
+      keyType: "ssh-rsa",
+      publicKey: rsaPublicBlob(2048),
+    });
+    expect(db.knownHost.upsert).toHaveBeenCalledOnce();
   });
 });
 

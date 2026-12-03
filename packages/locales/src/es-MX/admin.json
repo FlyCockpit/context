@@ -28,6 +28,13 @@
     "jobs": "Tareas"
   },
   "overview": {
+    "weakRsa": {
+      "sshKeys_one": "{{count}} llave SSH",
+      "sshKeys_other": "{{count}} llaves SSH",
+      "knownHosts_one": "{{count}} llave de host confirmada",
+      "knownHosts_other": "{{count}} llaves de host confirmadas",
+      "notice": "{{sshKeys}} y {{knownHosts}} son RSA de menos de 2048 bits. Se conservan, pero ya no se usan, así que fallan las clonaciones que las necesitan. Cada propietario puede ver sus llaves marcadas en Acceso → Llaves SSH y Hosts conocidos y debe reemplazarlas."
+    },
     "title": "Descripción general del administrador",
     "description": "Administra usuarios, almacenamiento, tareas en segundo plano y configuración.",
     "hint": {
@@ -400,6 +407,8 @@
     "snapshotsOverCap": "El almacenamiento supera el límite. La limpieza automática conserva las instantáneas; elimínalas manualmente o aumenta el límite si la limpieza no libera suficiente espacio.",
     "snapshotDeleteWarning": "Esta instantánea no se puede restaurar sin la llave SSH de su propietario.",
     "repositoryFailure": {
+      "weakSshKey": "El propietario del paquete debe reemplazar su llave SSH RSA de menos de 2048 bits por una más segura y seleccionarla en el paquete.",
+      "weakHostKey": "El propietario del paquete debe volver a escanear el host de git y confirmar una llave de host más segura.",
       "auth": "El host de git negó el acceso. El dueño de un repositorio privado necesita una clave de despliegue SSH válida en el paquete.",
       "notFound": "El host de git no encontró el repositorio, o es privado. El dueño de un paquete debe revisar que su URL de git no tenga errores.",
       "unreachable": "Este servidor no pudo conectarse al host de git. Revisa el DNS y la red de salida del servidor.",

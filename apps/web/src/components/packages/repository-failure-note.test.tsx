@@ -30,6 +30,14 @@ describe("RepositoryFailureNote", () => {
     expect(render("auth", "admin")).toContain(enAdmin.storage.repositoryFailure.auth);
   });
 
+  it.each(["weakSshKey", "weakHostKey"] as const)(
+    "shows %s guidance for each audience",
+    (reason) => {
+      expect(render(reason, "owner")).toContain(enDashboard.packages.repositoryFailure[reason]);
+      expect(render(reason, "admin")).toContain(enAdmin.storage.repositoryFailure[reason]);
+    },
+  );
+
   it("has a text for every reason the server sends, in both audiences", () => {
     const reasons = Object.keys(enDashboard.packages.repositoryFailure);
     expect(Object.keys(enAdmin.storage.repositoryFailure).sort()).toEqual([...reasons].sort());

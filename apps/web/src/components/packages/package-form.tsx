@@ -417,7 +417,11 @@ export function showRefusalAtField(
   root: HTMLElement | null,
   setFieldError: (name: keyof PackageFormValues, message: string) => void,
 ): boolean {
-  const name = packageFieldForReason(errorReason(error));
+  const reason = errorReason(error);
+  const name =
+    reason === "SSH_KEY_WEAK_RSA" && root?.querySelector('[id$="-privateKey"]')
+      ? "privateKey"
+      : packageFieldForReason(reason);
   if (!name || !root?.querySelector(`[id$="-${name}"]`)) return false;
   setFieldError(name, friendly(error));
   focusFirstInvalidField(root);
@@ -619,7 +623,8 @@ function SshKeyPicker({ field, lang }: { field: FieldLike; lang: string }) {
       placeholder={t("dashboard:packages.form.sshKeyPlaceholder")}
       options={items.map((key) => ({
         value: key.id,
-        label: key.name,
+        label: key.weak ? `${key.name} — ${t("dashboard:access.sshKeys.weakBadge")}` : key.name,
+        disabled: key.weak,
         description: <span className="font-mono text-xs">{key.fingerprint}</span>,
       }))}
       description={

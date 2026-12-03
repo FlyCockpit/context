@@ -55,6 +55,11 @@ const MAPPING: Record<DomainCode, { code: OrpcCode; message: string }> = {
   },
   SSH_KEY_UNSUPPORTED: { code: "BAD_REQUEST", message: "That key type is not supported." },
   SSH_KEY_DUPLICATE: { code: "CONFLICT", message: "You already have this SSH key." },
+  SSH_KEY_WEAK_RSA: {
+    code: "BAD_REQUEST",
+    message:
+      "RSA keys under 2048 bits are not accepted or used. Replace this key with an Ed25519 key or an RSA key of at least 2048 bits.",
+  },
   ENCRYPTION_UNAVAILABLE: {
     code: "SERVICE_UNAVAILABLE",
     message: "This server is not set up to store SSH keys.",
@@ -66,6 +71,11 @@ const MAPPING: Record<DomainCode, { code: OrpcCode; message: string }> = {
   HOST_KEY_UNCONFIRMED: {
     code: "PRECONDITION_FAILED",
     message: "Confirm this host's SSH key first.",
+  },
+  HOST_KEY_WEAK_RSA: {
+    code: "PRECONDITION_FAILED",
+    message:
+      "RSA host keys under 2048 bits are not accepted or used. Confirm an Ed25519, ECDSA or stronger RSA host key.",
   },
   INVALID_HOST: { code: "BAD_REQUEST", message: "That host or port is not valid." },
   HOST_SCAN_FAILED: { code: "BAD_GATEWAY", message: "That host returned no SSH host keys." },
@@ -128,7 +138,7 @@ export function domainErrorToOrpc(error: unknown): ORPCError<OrpcCode, DomainErr
     const mapped = MAPPING[error.code];
     const data: DomainErrorData = { reason: error.code };
     if (error.details.nearestTags) data.nearestTags = error.details.nearestTags.slice(0, 10);
-    if (error.code === "HOST_KEY_UNCONFIRMED") {
+    if (error.code === "HOST_KEY_UNCONFIRMED" || error.code === "HOST_KEY_WEAK_RSA") {
       if (error.details.host) data.host = error.details.host;
       if (error.details.port) data.port = error.details.port;
     }

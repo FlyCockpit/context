@@ -184,6 +184,7 @@ export class MemoryRunStore implements RunStore {
       status: run.status,
       stopReason: run.stopReason,
       error: run.error,
+      failure: run.failure ?? null,
       answer: run.answer,
       iterations: run.iterations,
       inputTokens: run.inputTokens,

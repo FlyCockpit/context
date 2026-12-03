@@ -12,6 +12,8 @@
   "serverError": "Algo no funcionó de nuestra parte. Inténtalo de nuevo en un momento.",
   "sessionEnded": "Tu sesión ha terminado. Inicia sesión de nuevo.",
   "reasons": {
+    "SSH_KEY_WEAK_RSA": "No se aceptan llaves RSA de menos de 2048 bits. Usa una llave Ed25519 o una llave RSA de 2048 bits o más.",
+    "HOST_KEY_WEAK_RSA": "La llave SSH confirmada de este host de git es RSA de menos de 2048 bits y no se acepta. Vuelve a escanear el host en Acceso → Hosts conocidos y confirma una llave Ed25519, ECDSA o RSA más segura.",
     "PACKAGE_EXISTS": "Ya tienes un paquete con ese nombre.",
     "PACKAGE_NOT_FOUND": "No se encontró ese paquete. Quizá se eliminó.",
     "INVALID_PACKAGE_NAME": "Ese no es un nombre de paquete válido para este ecosistema.",
@@ -55,7 +57,7 @@
     "SSH_KEY_PASSPHRASE_INVALID": "Esa frase de contraseña no abre la llave.",
     "SSH_KEY_PASSPHRASE_TOO_LONG": "No se admiten frases de contraseña de más de 1023 bytes.",
     "SSH_KEY_PASSPHRASE_LINE_BREAK": "No se admiten frases de contraseña con saltos de línea.",
-    "SSH_KEY_UNSUPPORTED": "Ese tipo de llave no es compatible. Usa Ed25519, ECDSA o RSA.",
+    "SSH_KEY_UNSUPPORTED": "Ese tipo de llave no es compatible. Usa Ed25519, ECDSA o RSA (de 2048 bits o más).",
     "SSH_KEY_DUPLICATE": "Ya tienes esta llave SSH.",
     "INVALID_HOST": "Ese host o puerto no es válido.",
     "HOST_SCAN_FAILED": "Ese host no ofreció ninguna llave de host SSH. Revisa el host y el puerto.",

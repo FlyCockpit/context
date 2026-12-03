@@ -1,3 +1,5 @@
+import { generateKeyPairSync } from "node:crypto";
+
 import { createRouterClient, ORPCError } from "@orpc/server";
 import type { MockInstance } from "vitest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -37,6 +39,25 @@ const NOW = new Date("2026-10-01T00:00:00Z");
 const ARMOR_DASHES = "-".repeat(5);
 const PRIVATE_KEY_INPUT = `${ARMOR_DASHES}BEGIN OPENSSH PRIVATE KEY${ARMOR_DASHES}\n...`;
 const SECRET_FIELDS = ["keyVersion", "nonce", "authTag", "ciphertext"];
+/** A 1024-bit `ssh-rsa` public key blob, built from a fresh Node RSA key. */
+const WEAK_RSA_BLOB = weakRsaBlob();
+
+function weakRsaBlob(): string {
+  const { publicKey } = generateKeyPairSync("rsa", { modulusLength: 1024 });
+  const jwk = publicKey.export({ format: "jwk" });
+  const field = (body: Buffer) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(body.length);
+    return Buffer.concat([length, body]);
+  };
+  const mpint = (value: Buffer) =>
+    field(value[0]! & 0x80 ? Buffer.concat([Buffer.from([0]), value]) : value);
+  return Buffer.concat([
+    field(Buffer.from("ssh-rsa")),
+    mpint(Buffer.from(jwk.e ?? "", "base64url")),
+    mpint(Buffer.from(jwk.n ?? "", "base64url")),
+  ]).toString("base64");
+}
 
 /** A row as a careless projection would return it: secrets included. */
 function leakyRow() {
@@ -66,6 +87,7 @@ const PUBLIC_KEYS = [
   "name",
   "publicKey",
   "source",
+  "weak",
 ];
 
 function client(context = sessionContext({ id: "user-a" })) {
@@ -94,6 +116,18 @@ describe("sshKeysRouter", () => {
       // Even a row carrying secrets is serialized through the allowlist.
       expect(Object.keys(result.items[0] ?? {}).sort()).toEqual(PUBLIC_KEYS);
       expect(result.items[0]?.source).toBe("generated");
+      expect(result.items[0]?.weak).toBe(false);
+    });
+
+    it("flags a stored RSA key under 2048 bits as weak, without hiding it", async () => {
+      const weakLine = `ssh-rsa ${WEAK_RSA_BLOB} cockpit-context`;
+      db.sshKey.findMany.mockResolvedValue([
+        { ...leakyRow(), algorithm: "ssh-rsa", publicKey: weakLine },
+      ]);
+      const result = await client().list({});
+      expect(result.items).toHaveLength(1);
+      expect(result.items[0]?.weak).toBe(true);
+      expect(result.items[0]?.publicKey).toBe(weakLine);
     });
   });
 
@@ -122,6 +156,20 @@ describe("sshKeysRouter", () => {
       });
       expect(JSON.stringify(result)).not.toContain("PRIVATE KEY");
       expect(Object.keys(result).sort()).toEqual(PUBLIC_KEYS);
+    });
+
+    it("refuses an RSA key under 2048 bits with its own reason and a replace hint", async () => {
+      importSshKey.mockRejectedValue(
+        new repos.RepoError("SSH_KEY_WEAK_RSA", "RSA keys need at least 2048 bits."),
+      );
+      await expect(client().import({ name: "ci", privateKey: "k" })).rejects.toSatisfy(
+        (error: ORPCError<string, { reason: string }>) => {
+          expect(error.code).toBe("BAD_REQUEST");
+          expect(error.data.reason).toBe("SSH_KEY_WEAK_RSA");
+          expect(error.message).toMatch(/2048 bits/);
+          return true;
+        },
+      );
     });
 
     it("maps a wrong passphrase to its reason without echoing input", async () => {

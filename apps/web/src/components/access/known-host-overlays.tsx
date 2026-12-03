@@ -20,6 +20,8 @@ import { z } from "zod";
 
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { type HostScan, hostLabel, parseScanTarget } from "@/lib/access";
+import { setServerFieldError } from "@/lib/form-server-error";
+import { errorReason, friendly } from "@/utils/friendly-error";
 import { orpc } from "@/utils/orpc";
 
 const DIALOG_CLASS = "sm:max-w-lg";
@@ -44,7 +46,8 @@ export function ScanHostDialog({
   const [scan, setScan] = useState<HostScan | null>(null);
   const scanHost = useMutation({
     ...orpc.knownHosts.scan.mutationOptions(),
-    meta: { errorFallbackKey: "dashboard:access.knownHosts.scan.failed" },
+    // Refusals show under the host field (ScanForm); a toast would sit behind the dialog.
+    meta: { skipGlobalErrorToast: true },
   });
   const close = () => {
     if (scanHost.isPending) return;
@@ -104,14 +107,25 @@ export function ScanHostDialog({
             initialPort={initialPort ?? 22}
             onCancel={close}
             onSubmit={async (target) => {
-              const result = await scanHost.mutateAsync(target).catch(() => null);
-              if (result) setScan(result);
+              setScan(await scanHost.mutateAsync(target));
             }}
           />
         ) : null}
       </DialogContent>
     </Dialog>
   );
+}
+
+/** Scan refusals about the host itself, which scanning it again cannot change. */
+const HOST_REFUSALS: ReadonlySet<string> = new Set([
+  "INVALID_HOST",
+  "HOST_UNRESOLVABLE",
+  "PRIVATE_ADDRESS",
+  "HOST_KEY_WEAK_RSA",
+]);
+
+export function isHostRefusal(reason: string | null): boolean {
+  return reason !== null && HOST_REFUSALS.has(reason);
 }
 
 function ScanForm({
@@ -126,6 +140,9 @@ function ScanForm({
   onCancel: () => void;
 }) {
   const { t } = useTranslation(["dashboard", "common"]);
+  // A refusal that is not about the host (offline, rate limit, server error):
+  // shown inline without blocking a retry of the same host.
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const form = useForm({
     defaultValues: { host: initialHost, port: String(initialPort) },
     validators: {
@@ -150,7 +167,16 @@ function ScanForm({
     },
     onSubmit: async ({ value }) => {
       const target = parseScanTarget(value.host, Number(value.port));
-      if (target) await onSubmit(target);
+      if (!target) return;
+      setSubmitError(null);
+      try {
+        await onSubmit(target);
+      } catch (error) {
+        // Inside the dialog (a toast would sit behind it): under the host when about the host.
+        const message = friendly(error, t("dashboard:access.knownHosts.scan.failed"));
+        if (isHostRefusal(errorReason(error))) setServerFieldError(form, "host", message);
+        else setSubmitError(message);
+      }
     },
   });
   return (
@@ -190,6 +216,11 @@ function ScanForm({
           )}
         </form.Field>
       </div>
+      {submitError ? (
+        <p role="alert" className="text-sm text-pretty text-destructive">
+          {submitError}
+        </p>
+      ) : null}
       <form.Subscribe selector={(state) => state.isSubmitting}>
         {(isSubmitting) => (
           <DialogFooter>

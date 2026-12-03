@@ -82,6 +82,7 @@ function snapshot(overrides: Partial<RunSnapshot> = {}): RunSnapshot {
     answer: null,
     stopReason: null,
     error: null,
+    failure: null,
     iterations: 4,
     usage: {
       inputTokens: 0,
@@ -475,6 +476,46 @@ describe("queryResult", () => {
       message: "The investigation was stopped before it finished.",
     });
   });
+  it("tells the agent a checkout refused for a weak RSA key needs the user to replace it", () => {
+    const key = queryResult(
+      snapshot({
+        status: "failed",
+        phase: null,
+        stopReason: "checkout-failed",
+        error: "SSH_KEY_WEAK_RSA: stored detail",
+        failure: { reason: "SSH_KEY_WEAK_RSA" },
+      }),
+      null,
+    );
+    expect(key).toEqual({
+      query_id: "run-1",
+      status: "failed",
+      message: expect.stringContaining("Access → SSH keys"),
+    });
+    expect(JSON.stringify(key)).not.toContain("stored detail");
+    const host = queryResult(
+      snapshot({
+        status: "failed",
+        phase: null,
+        stopReason: "checkout-failed",
+        failure: { reason: "HOST_KEY_WEAK_RSA", host: "git.example.com", port: 22 },
+      }),
+      null,
+    );
+    expect(host).toMatchObject({ message: expect.stringContaining("Access → Known hosts") });
+    // Any other failure keeps the stop reason's message.
+    const other = queryResult(
+      snapshot({
+        status: "failed",
+        stopReason: "checkout-failed",
+        failure: { reason: "GIT_FAILED" },
+      }),
+      null,
+    );
+    expect(other).toMatchObject({
+      message: expect.stringContaining("checkout could not be prepared"),
+    });
+  });
 });
 
 describe("repoErrorToToolError", () => {
@@ -493,6 +534,24 @@ describe("repoErrorToToolError", () => {
         "git:a/b",
       ).message,
     ).toContain("confirm the host");
+  });
+
+  it("tells the agent a weak RSA key must be replaced by the user, with its own code", () => {
+    const key = repoErrorToToolError(
+      new RepoError("SSH_KEY_WEAK_RSA", "stored detail"),
+      "git:me/private",
+    );
+    expect(key.code).toBe("SSH_KEY_WEAK_RSA");
+    expect(key.message).toContain("RSA under 2048 bits");
+    expect(key.message).toContain("Access → SSH keys");
+    expect(key.message).not.toContain("stored detail");
+    const host = repoErrorToToolError(
+      new RepoError("HOST_KEY_WEAK_RSA", "x", { host: "git.example.com", port: 22 }),
+      "git:a/b",
+    );
+    expect(host.code).toBe("HOST_KEY_WEAK_RSA");
+    expect(host.message).toContain("Access → Known hosts");
+    expect(host.details).toEqual({ host: "git.example.com" });
   });
 });
 

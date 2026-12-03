@@ -22,6 +22,7 @@ const { default: prisma } = await import("@cockpit-context/db");
 const { decryptSshPrivateKey, encryptSshPrivateKey } = await import("./ssh-key-crypto");
 const sshKeys = await import("./ssh-keys");
 const { OPENSSH_PRIVATE_KEY_ARMOR } = await import("./openssh");
+const { rsaPublicBlob } = await import("./test-support/rsa-keys");
 
 const db = prisma as unknown as {
   sshKey: {
@@ -34,6 +35,9 @@ const db = prisma as unknown as {
   };
   package: { count: MockInstance };
 };
+
+const ED25519_LINE =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl cockpit-context";
 
 const SECRET_FIELDS = ["keyVersion", "nonce", "authTag", "ciphertext"] as const;
 
@@ -190,7 +194,12 @@ describe("loadSshPrivateKey", () => {
       identity,
       parseEncryptionKeyring(state.keyring),
     );
-    db.sshKey.findFirst.mockResolvedValue({ id: "key-1", ownerId: "user-1", ...encrypted });
+    db.sshKey.findFirst.mockResolvedValue({
+      id: "key-1",
+      ownerId: "user-1",
+      publicKey: ED25519_LINE,
+      ...encrypted,
+    });
     await expect(sshKeys.loadSshPrivateKey(identity)).resolves.toBe(plaintext);
     expect(db.sshKey.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: "key-1", ownerId: "user-1" } }),
@@ -206,7 +215,12 @@ describe("loadSshPrivateKey", () => {
       parseEncryptionKeyring(state.keyring),
     );
     state.keyring = `v2:${KEY_B},v1:${KEY_A}`;
-    db.sshKey.findFirst.mockResolvedValue({ id: "key-1", ownerId: "user-1", ...encrypted });
+    db.sshKey.findFirst.mockResolvedValue({
+      id: "key-1",
+      ownerId: "user-1",
+      publicKey: ED25519_LINE,
+      ...encrypted,
+    });
     await expect(sshKeys.loadSshPrivateKey(identity)).resolves.toBe(plaintext);
     const args = db.sshKey.updateMany.mock.calls[0]?.[0] as {
       where: Record<string, unknown>;
@@ -222,6 +236,43 @@ describe("loadSshPrivateKey", () => {
     expect(decryptSshPrivateKey(args.data, identity, parseEncryptionKeyring(`v2:${KEY_B}`))).toBe(
       plaintext,
     );
+  });
+
+  it("refuses a stored RSA key under 2048 bits without decrypting, touching or deleting it", async () => {
+    const encrypted = encryptSshPrivateKey(
+      plaintext,
+      identity,
+      parseEncryptionKeyring(state.keyring),
+    );
+    // Even an old keyring version is not rotated: the row is left exactly as stored.
+    state.keyring = `v2:${KEY_B},v1:${KEY_A}`;
+    db.sshKey.findFirst.mockResolvedValue({
+      id: "key-1",
+      ownerId: "user-1",
+      publicKey: `ssh-rsa ${rsaPublicBlob(1024)} cockpit-context`,
+      ...encrypted,
+    });
+    await expect(sshKeys.loadSshPrivateKey(identity)).rejects.toMatchObject({
+      code: "SSH_KEY_WEAK_RSA",
+    });
+    expect(db.sshKey.update).not.toHaveBeenCalled();
+    expect(db.sshKey.updateMany).not.toHaveBeenCalled();
+    expect(db.sshKey.delete).not.toHaveBeenCalled();
+  });
+
+  it("still uses a stored 2048-bit RSA key", async () => {
+    const encrypted = encryptSshPrivateKey(
+      plaintext,
+      identity,
+      parseEncryptionKeyring(state.keyring),
+    );
+    db.sshKey.findFirst.mockResolvedValue({
+      id: "key-1",
+      ownerId: "user-1",
+      publicKey: `ssh-rsa ${rsaPublicBlob(2048)} cockpit-context`,
+      ...encrypted,
+    });
+    await expect(sshKeys.loadSshPrivateKey(identity)).resolves.toBe(plaintext);
   });
 
   it("is NOT_FOUND for someone else's key", async () => {

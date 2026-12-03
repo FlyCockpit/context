@@ -111,6 +111,7 @@ describe("adminStorageRouter", () => {
         "lastFetchedAt",
         "lastUsedAt",
         "remoteUrl",
+        "snapshotSyncError",
         "status",
         "visibility",
       ].sort(),
@@ -135,6 +136,37 @@ describe("adminStorageRouter", () => {
     ]);
     expect(JSON.stringify(result)).not.toContain("Permission denied");
     expect(result.items[1]).not.toHaveProperty("lastError");
+  });
+
+  it("explains a usable clone or a snapshot refused for a weak RSA key, without its stored text", async () => {
+    const readyWeak = {
+      ...repositoryRow("PRIVATE"),
+      status: "READY",
+      lastError: "SSH_KEY_WEAK_RSA: This stored RSA key is under 2048 bits.",
+    };
+    const snapshotWeak = {
+      ...repositoryRow("PRIVATE"),
+      id: "repo-snap",
+      isSnapshot: true,
+      status: "READY",
+      lastError: "Snapshot operation failed.",
+      snapshotSyncError: "HOST_KEY_WEAK_RSA",
+    };
+    const readyOther = {
+      ...repositoryRow("PRIVATE"),
+      id: "repo-other",
+      status: "READY",
+      lastError: "GIT_FAILED: fetch failed",
+    };
+    db.repository.findMany.mockResolvedValue([readyWeak, snapshotWeak, readyOther]);
+    const result = await client().list({});
+    expect(result.items.map((item) => [item.status, item.failureReason])).toEqual([
+      ["ready", "weakSshKey"],
+      ["ready", "weakHostKey"],
+      ["ready", null],
+    ]);
+    expect(JSON.stringify(result)).not.toContain("under 2048 bits");
+    expect(result.items[1]).not.toHaveProperty("snapshotSyncError");
   });
 
   it("deletes a checkout or a clone, forcing only when asked", async () => {

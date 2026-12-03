@@ -14,6 +14,9 @@ vi.mock("@cockpit-context/env/server", () => ({ env: {}, ADMIN_EMAILS: new Set<s
 vi.mock("@cockpit-context/repos", () => ({
   totalStorageBytes: vi.fn(async () => 5_000n),
   maxStorageBytes: vi.fn(() => 20_000_000_000n),
+  // Stand-ins for the RSA modulus checks (tested in packages/repos): "weak" in the blob marks one.
+  isWeakRsaKeyLine: vi.fn((line: string) => line.includes("weak")),
+  isWeakRsaKey: vi.fn((_type: string, blob: string) => blob.includes("weak")),
 }));
 vi.mock("@cockpit-context/auth/signup-availability", () => ({
   isSignupOpen: vi.fn(async () => false),
@@ -27,6 +30,8 @@ const { adminOverviewRouter } = await import("./admin-overview");
 const db = prisma as unknown as {
   user: { count: MockInstance; findMany: MockInstance };
   backgroundJob: { count: MockInstance; findMany: MockInstance };
+  sshKey: { findMany: MockInstance };
+  knownHost: { findMany: MockInstance };
 };
 
 function client(context = adminContext()) {
@@ -36,6 +41,8 @@ function client(context = adminContext()) {
 describe("adminOverviewRouter.stats", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    db.sshKey.findMany.mockResolvedValue([]);
+    db.knownHost.findMany.mockResolvedValue([]);
   });
 
   it("is 404-hidden from anonymous callers and regular users", async () => {
@@ -62,6 +69,7 @@ describe("adminOverviewRouter.stats", () => {
       storage: { totalBytes: 5_000, capBytes: 20_000_000_000 },
       jobs: { failed: 3 },
       settings: { signupOpen: true },
+      weakRsaKeys: { sshKeys: 0, knownHosts: 0 },
     });
 
     // Same definitions as the Users page filters and the Jobs page `failed` filter.
@@ -73,5 +81,40 @@ describe("adminOverviewRouter.stats", () => {
     // Bounded: aggregates only, no unbounded list reads.
     expect(db.user.findMany).not.toHaveBeenCalled();
     expect(db.backgroundJob.findMany).not.toHaveBeenCalled();
+  });
+
+  it("counts stored RSA keys under 2048 bits by keyset pages of RSA rows only", async () => {
+    db.user.count.mockResolvedValue(0);
+    db.backgroundJob.count.mockResolvedValue(0);
+    // A full first page (500) forces a second, keyset-bounded page.
+    const firstPage = Array.from({ length: 500 }, (_, index) => ({
+      id: `k${String(index).padStart(4, "0")}`,
+      publicKey: index % 100 === 0 ? "ssh-rsa weak" : "ssh-rsa strong",
+    }));
+    db.sshKey.findMany
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce([{ id: "k9999", publicKey: "ssh-rsa weak" }]);
+    db.knownHost.findMany.mockResolvedValueOnce([
+      { id: "h1", keyType: "ssh-rsa", publicKey: "weak" },
+      { id: "h2", keyType: "ssh-rsa", publicKey: "strong" },
+    ]);
+
+    const result = await client().stats();
+    expect(result.weakRsaKeys).toEqual({ sshKeys: 6, knownHosts: 1 });
+    expect(db.sshKey.findMany).toHaveBeenNthCalledWith(1, {
+      where: { algorithm: "ssh-rsa" },
+      orderBy: { id: "asc" },
+      take: 500,
+      select: { id: true, publicKey: true },
+    });
+    expect(db.sshKey.findMany).toHaveBeenNthCalledWith(2, {
+      where: { algorithm: "ssh-rsa", id: { gt: "k0499" } },
+      orderBy: { id: "asc" },
+      take: 500,
+      select: { id: true, publicKey: true },
+    });
+    expect(db.knownHost.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { keyType: "ssh-rsa" }, take: 500 }),
+    );
   });
 });

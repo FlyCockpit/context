@@ -11,6 +11,8 @@ const REASONS = new Set([
   "invalidUrl",
   "privateAddress",
   "sshKey",
+  "weakSshKey",
+  "weakHostKey",
   "snapshot",
   "other",
 ]);

@@ -2,6 +2,7 @@ import prisma from "@cockpit-context/db";
 import {
   confirmKnownHost,
   deleteKnownHost,
+  isWeakRsaKey,
   type KnownHostView,
   knownHostSelect,
   PINNED_HOST_KEYS,
@@ -50,6 +51,8 @@ function serializeHost(host: KnownHostView) {
     publicKey: host.publicKey,
     fingerprint: host.fingerprint,
     createdAt: host.createdAt,
+    /** An RSA host key under 2048 bits, confirmed before that minimum: kept but never trusted. */
+    weak: isWeakRsaKey(host.keyType, host.publicKey),
   };
 }
 

@@ -140,11 +140,17 @@ function KnownHostRow({ host, onRemove }: { host: KnownHost; onRemove: () => voi
         <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="min-w-0 truncate font-mono text-sm font-medium">{label}</span>
           <span className="font-mono text-xs text-muted-foreground">{host.keyType}</span>
+          {host.weak && (
+            <StatusPill tone="bad">{t("dashboard:access.knownHosts.weakBadge")}</StatusPill>
+          )}
         </p>
         <p className="font-mono text-xs break-all text-muted-foreground">
           <span className="sr-only">{t("dashboard:access.knownHosts.fingerprint")} </span>
           {host.fingerprint}
         </p>
+        {host.weak && (
+          <p className="text-xs text-state-warning">{t("dashboard:access.knownHosts.weakHelp")}</p>
+        )}
         <p className="text-xs text-muted-foreground">
           {t("dashboard:access.knownHosts.trusted")} <TimeAgo value={host.createdAt} />
         </p>

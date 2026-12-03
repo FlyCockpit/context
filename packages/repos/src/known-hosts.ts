@@ -2,7 +2,7 @@ import prisma, { type Prisma } from "@cockpit-context/db";
 
 import { type HostResolver, resolvePublicAddress } from "./address-policy";
 import { RepoError } from "./errors";
-import { type PublicKey, parsePublicKey } from "./openssh";
+import { isWeakRsaKey, MIN_RSA_BITS, type PublicKey, parsePublicKey } from "./openssh";
 import { normalizeHost } from "./remote-url";
 import { keyscan } from "./ssh-tools";
 
@@ -108,6 +108,13 @@ export type KnownHostView = Prisma.KnownHostGetPayload<{ select: typeof knownHos
 
 /** Bound on keys considered per (owner, host, port); a host offers at most a handful. */
 const MAX_KEYS_PER_HOST = 20;
+/**
+ * Rows read per page while collecting those keys. Weak RSA rows kept from
+ * before the 2048-bit minimum are skipped and the scan continues by keyset,
+ * so they cannot crowd out a stronger key confirmed after them; no new weak
+ * row can be added, so the scan ends after the legacy ones.
+ */
+const HOST_KEY_PAGE = 100;
 
 function checkPort(port: number): number {
   if (!Number.isInteger(port) || port < 1 || port > 65_535) {
@@ -127,25 +134,46 @@ function checkHost(host: string): string {
 
 /**
  * The keys an SSH connection to (host, port) may accept: pinned keys plus the
- * owner's confirmed ones. Empty means "confirm a host key first".
+ * owner's confirmed ones. Confirmed RSA keys under `MIN_RSA_BITS` (stored
+ * before that rule) are skipped and counted in `weakSkipped`. No keys means
+ * "confirm a host key first"; no keys with `weakSkipped > 0` means "confirm a
+ * stronger one".
  */
 export async function trustedHostKeys(input: {
   ownerId: string;
   host: string;
   port: number;
-}): Promise<{ keyType: string; publicKey: string }[]> {
+}): Promise<{ keys: { keyType: string; publicKey: string }[]; weakSkipped: number }> {
   const host = input.host.toLowerCase();
-  const confirmed = await prisma.knownHost.findMany({
-    where: { ownerId: input.ownerId, host, port: input.port },
-    select: { keyType: true, publicKey: true },
-    orderBy: { createdAt: "asc" },
-    take: MAX_KEYS_PER_HOST,
-  });
+  const usable: { keyType: string; publicKey: string }[] = [];
+  let weakSkipped = 0;
+  let afterId: string | undefined;
+  // Keyset pages until MAX_KEYS_PER_HOST usable keys or the last row.
+  while (usable.length < MAX_KEYS_PER_HOST) {
+    const page = await prisma.knownHost.findMany({
+      where: {
+        ownerId: input.ownerId,
+        host,
+        port: input.port,
+        ...(afterId ? { id: { gt: afterId } } : {}),
+      },
+      select: { id: true, keyType: true, publicKey: true },
+      orderBy: { id: "asc" },
+      take: HOST_KEY_PAGE,
+    });
+    for (const key of page) {
+      if (isWeakRsaKey(key.keyType, key.publicKey)) weakSkipped += 1;
+      else if (usable.length < MAX_KEYS_PER_HOST)
+        usable.push({ keyType: key.keyType, publicKey: key.publicKey });
+    }
+    if (page.length < HOST_KEY_PAGE) break;
+    afterId = page[page.length - 1]!.id;
+  }
   const pinned = pinnedHostKeys(host, input.port).map(({ keyType, publicKey }) => ({
     keyType,
     publicKey,
   }));
-  return [...pinned, ...confirmed];
+  return { keys: [...pinned, ...usable], weakSkipped };
 }
 
 /** One page of the owner's confirmed host keys, newest first. */
@@ -186,9 +214,18 @@ export async function scanKnownHost(
   const pinned = pinnedHostKeys(host, port);
   if (pinned.length > 0) return { host, port, pinned: true, keys: [...pinned] };
   const address = await resolvePublicAddress(host, deps.resolver, { signal: input.signal });
-  const keys = await (deps.scan ?? keyscan)(address, port);
-  if (keys.length === 0) {
+  const scanned = await (deps.scan ?? keyscan)(address, port);
+  if (scanned.length === 0) {
     throw new RepoError("HOST_SCAN_FAILED", `No SSH host keys were returned by ${host}:${port}.`);
+  }
+  // Weak RSA keys are never offered for confirmation; confirmKnownHost refuses them too.
+  const keys = scanned.filter((key) => !isWeakRsaKey(key.keyType, key.publicKey));
+  if (keys.length === 0) {
+    throw new RepoError(
+      "HOST_KEY_WEAK_RSA",
+      `${host}:${port} offered only RSA host keys under ${MIN_RSA_BITS} bits.`,
+      { host, port },
+    );
   }
   return { host, port, pinned: false, keys };
 }
@@ -205,6 +242,12 @@ export async function confirmKnownHost(input: {
   const port = checkPort(input.port ?? 22);
   const key = parsePublicKey(input.keyType, input.publicKey.trim());
   if (!key) throw new RepoError("INVALID_HOST", "That is not a supported SSH host key.");
+  if (isWeakRsaKey(key.keyType, key.publicKey)) {
+    throw new RepoError("HOST_KEY_WEAK_RSA", `RSA host keys need at least ${MIN_RSA_BITS} bits.`, {
+      host,
+      port,
+    });
+  }
   return prisma.knownHost.upsert({
     where: {
       ownerId_host_port_fingerprint: {

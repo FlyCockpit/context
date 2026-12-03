@@ -12,6 +12,8 @@
   "serverError": "Something didn't work on our end. Try again in a moment.",
   "sessionEnded": "Your session has ended. Sign in again.",
   "reasons": {
+    "SSH_KEY_WEAK_RSA": "RSA keys under 2048 bits aren’t accepted. Use an Ed25519 key, or an RSA key of 2048 bits or more.",
+    "HOST_KEY_WEAK_RSA": "This git host’s confirmed SSH key is RSA under 2048 bits, which isn’t accepted. Scan the host again in Access → Known hosts and confirm an Ed25519, ECDSA or stronger RSA key.",
     "PACKAGE_EXISTS": "You already have a package with that name.",
     "PACKAGE_NOT_FOUND": "That package wasn’t found. It may have been deleted.",
     "INVALID_PACKAGE_NAME": "That isn’t a valid package name for this ecosystem.",
@@ -55,7 +57,7 @@
     "SSH_KEY_PASSPHRASE_INVALID": "That passphrase doesn’t open the key.",
     "SSH_KEY_PASSPHRASE_TOO_LONG": "Passphrases longer than 1023 bytes are not supported.",
     "SSH_KEY_PASSPHRASE_LINE_BREAK": "Passphrases with line breaks are not supported.",
-    "SSH_KEY_UNSUPPORTED": "That key type isn’t supported. Use Ed25519, ECDSA or RSA.",
+    "SSH_KEY_UNSUPPORTED": "That key type isn’t supported. Use Ed25519, ECDSA or RSA (2048 bits or more).",
     "SSH_KEY_DUPLICATE": "You already have this SSH key.",
     "INVALID_HOST": "That host or port isn’t valid.",
     "HOST_SCAN_FAILED": "That host didn’t offer any SSH host keys. Check the host and port.",

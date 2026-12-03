@@ -338,7 +338,7 @@ function RepositoryRows({
           {repository.isSnapshot ? (
             <StatusPill tone="muted">{t("admin:storage.snapshot")}</StatusPill>
           ) : null}
-          {repository.status === "failed" ? (
+          {repository.failureReason ? (
             <RepositoryFailureNote
               reason={repository.failureReason}
               audience="admin"

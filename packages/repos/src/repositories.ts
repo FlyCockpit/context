@@ -311,11 +311,15 @@ export async function cloneRepository(
 }
 
 /** No raw subprocess/IO error (or cause) can escape a request holding a pasted secret. */
+/** Refusals of an RSA key under 2048 bits: only the key's owner can fix them. */
+const WEAK_KEY_CODES: ReadonlySet<string> = new Set(["SSH_KEY_WEAK_RSA", "HOST_KEY_WEAK_RSA"]);
+
 export function safeSnapshotError(error: unknown): RepoError {
   return new RepoError(
     isRepoError(error) ? error.code : "GIT_FAILED",
     "Snapshot operation failed. Retry with your SSH key.",
-    isRepoError(error) && error.code === "HOST_KEY_UNCONFIRMED"
+    isRepoError(error) &&
+      (error.code === "HOST_KEY_UNCONFIRMED" || error.code === "HOST_KEY_WEAK_RSA")
       ? { host: error.details.host, port: error.details.port }
       : {},
   );
@@ -669,6 +673,9 @@ export async function resolveTarget(
             current = await fetchLocked(current, "default", { signal: input.signal }, deps);
           } catch (error) {
             input.signal?.throwIfAborted();
+            // A refused weak key needs its owner to replace it: say so rather
+            // than answer from stale refs with the cause hidden.
+            if (isRepoError(error) && WEAK_KEY_CODES.has(error.code)) throw error;
             stale = true;
             // Retain local refs and surface the failed refresh to the caller.
             console.warn(

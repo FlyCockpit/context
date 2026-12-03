@@ -526,7 +526,10 @@ function EndedNote({ run, retry }: { run: RunView; retry: RetryControls | null }
         : null;
   const tone = run.status === "failed" ? "bad" : "muted";
   const tags = retry ? (run.failure?.nearestTags ?? []) : [];
-  const host = run.failure?.reason === "HOST_KEY_UNCONFIRMED" ? run.failure.host : undefined;
+  const host =
+    run.failure?.reason === "HOST_KEY_UNCONFIRMED" || run.failure?.reason === "HOST_KEY_WEAK_RSA"
+      ? run.failure.host
+      : undefined;
   return (
     <div
       className={cn(

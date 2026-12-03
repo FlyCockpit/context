@@ -157,11 +157,17 @@ function SshKeyRow({
               {t(`dashboard:access.sshKeys.source.${sshKey.source}`)}
             </StatusPill>
             <span className="font-mono text-xs text-muted-foreground">{sshKey.algorithm}</span>
+            {sshKey.weak && (
+              <StatusPill tone="bad">{t("dashboard:access.sshKeys.weakBadge")}</StatusPill>
+            )}
           </p>
           <p className="truncate font-mono text-xs text-muted-foreground">
             <span className="sr-only">{t("dashboard:access.sshKeys.fingerprint")} </span>
             {sshKey.fingerprint}
           </p>
+          {sshKey.weak && (
+            <p className="text-xs text-state-warning">{t("dashboard:access.sshKeys.weakHelp")}</p>
+          )}
           <CredentialDates createdAt={sshKey.createdAt} lastUsedAt={sshKey.lastUsedAt} />
         </div>
       </button>

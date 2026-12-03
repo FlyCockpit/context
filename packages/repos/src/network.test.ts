@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -17,6 +18,7 @@ vi.mock("./ssh-keys", () => ({ loadSshPrivateKey }));
 const { hostKeyAlias, sshCommand, withGitNetwork } = await import("./network");
 const { withLock } = await import("./locks");
 const { parseRemoteUrl } = await import("./remote-url");
+const { RepoError } = await import("./errors");
 
 const publicResolver = async () => ["140.82.112.3"];
 
@@ -77,7 +79,7 @@ describe("withGitNetwork (ssh)", () => {
   });
 
   it("refuses an unconfirmed host before decrypting anything", async () => {
-    trustedHostKeys.mockResolvedValue([]);
+    trustedHostKeys.mockResolvedValue({ keys: [], weakSkipped: 0 });
     await expect(
       withGitNetwork({ remote, ownerId: "user-1", sshKeyId: "k1" }, vi.fn(), {
         resolver: publicResolver,
@@ -89,8 +91,39 @@ describe("withGitNetwork (ssh)", () => {
     expect(loadSshPrivateKey).not.toHaveBeenCalled();
   });
 
+  it("asks for a stronger host key when only weak RSA keys are confirmed", async () => {
+    trustedHostKeys.mockResolvedValue({ keys: [], weakSkipped: 2 });
+    await expect(
+      withGitNetwork({ remote, ownerId: "user-1", sshKeyId: "k1" }, vi.fn(), {
+        resolver: publicResolver,
+      }),
+    ).rejects.toMatchObject({
+      code: "HOST_KEY_WEAK_RSA",
+      details: { host: "git.example.com", port: 2222 },
+    });
+    expect(loadSshPrivateKey).not.toHaveBeenCalled();
+  });
+
+  it("does not run git when the stored key is refused as weak", async () => {
+    trustedHostKeys.mockResolvedValue({
+      keys: [{ keyType: "ssh-ed25519", publicKey: "AAAAC3Nz" }],
+      weakSkipped: 0,
+    });
+    loadSshPrivateKey.mockRejectedValue(new RepoError("SSH_KEY_WEAK_RSA", "weak"));
+    const fn = vi.fn();
+    await expect(
+      withGitNetwork({ remote, ownerId: "user-1", sshKeyId: "k1" }, fn, {
+        resolver: publicResolver,
+      }),
+    ).rejects.toMatchObject({ code: "SSH_KEY_WEAK_RSA" });
+    expect(fn).not.toHaveBeenCalled();
+  });
+
   it("writes 0600 key and known_hosts files for the call and removes them after", async () => {
-    trustedHostKeys.mockResolvedValue([{ keyType: "ssh-ed25519", publicKey: "AAAAC3Nz" }]);
+    trustedHostKeys.mockResolvedValue({
+      keys: [{ keyType: "ssh-ed25519", publicKey: "AAAAC3Nz" }],
+      weakSkipped: 0,
+    });
     loadSshPrivateKey.mockResolvedValue("PRIVATE KEY");
     let seen: { command: string; keyFile: string; knownHosts: string } | null = null;
     await withGitNetwork(
@@ -116,7 +149,10 @@ describe("withGitNetwork (ssh)", () => {
   });
 
   it("removes the key file even when git fails", async () => {
-    trustedHostKeys.mockResolvedValue([{ keyType: "ssh-ed25519", publicKey: "AAAAC3Nz" }]);
+    trustedHostKeys.mockResolvedValue({
+      keys: [{ keyType: "ssh-ed25519", publicKey: "AAAAC3Nz" }],
+      weakSkipped: 0,
+    });
     loadSshPrivateKey.mockResolvedValue("PRIVATE KEY");
     let keyFile = "";
     await expect(
@@ -151,7 +187,10 @@ describe("withGitNetwork with an allowlisted internal host", () => {
   });
 
   it("pins the internal address for SSH and keeps host-key checks on the name", async () => {
-    trustedHostKeys.mockResolvedValue([{ keyType: "ssh-ed25519", publicKey: "AAAAC3Nz" }]);
+    trustedHostKeys.mockResolvedValue({
+      keys: [{ keyType: "ssh-ed25519", publicKey: "AAAAC3Nz" }],
+      weakSkipped: 0,
+    });
     loadSshPrivateKey.mockResolvedValue("PRIVATE KEY");
     const command = await withGitNetwork(
       {
@@ -233,6 +272,32 @@ describe("sshCommand", () => {
     expect(command).toContain(`'UserKnownHostsFile=/data/tmp/it'\\''s/known_hosts'`);
     expect(command).toContain("'HostKeyAlias=github.com'");
     expect(command).toContain("'IdentitiesOnly=yes'");
+    expect(command).toContain("'RequiredRSASize=2048'");
+  });
+});
+
+const hasSsh = await new Promise<boolean>((resolve) => {
+  execFile("ssh", ["-V"], (error) => resolve(!error));
+});
+
+describe.skipIf(!hasSsh)("sshCommand options against the installed OpenSSH client", () => {
+  it("parses as a valid ssh configuration and raises RequiredRSASize to 2048", async () => {
+    const command = sshCommand({
+      keyFile: "/nonexistent/id",
+      knownHostsFile: "/nonexistent/known_hosts",
+      hostKeyAlias: "git.example.com",
+      address: "140.82.112.3",
+    });
+    // Unquote the sh words and print the effective config without connecting.
+    const words = [...command.matchAll(/'((?:[^']|'\\'')*)'/g)].map((match) =>
+      (match[1] ?? "").replaceAll("'\\''", "'"),
+    );
+    const args = [...words.slice(1), "-G", "git.example.com"];
+    const output = await new Promise<string>((resolve, reject) => {
+      execFile("ssh", args, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+    });
+    expect(output).toMatch(/^requiredrsasize 2048$/m);
+    expect(output).toMatch(/^stricthostkeychecking true$/m);
   });
 });
 
@@ -240,7 +305,10 @@ describe("request-local SSH key", () => {
   it.each([false, true])(
     "cleans the private 0600 file and 0700 dir on failure=%s",
     async (fail) => {
-      trustedHostKeys.mockResolvedValue([{ keyType: "ssh-ed25519", publicKey: "AAAAC3Nz" }]);
+      trustedHostKeys.mockResolvedValue({
+        keys: [{ keyType: "ssh-ed25519", publicKey: "AAAAC3Nz" }],
+        weakSkipped: 0,
+      });
       let keyFile = "";
       const call = withGitNetwork(
         {
@@ -274,11 +342,14 @@ describe("request-local SSH key", () => {
       sshKeyId: null,
       privateKey: "ONE_TIME_SENTINEL",
     };
-    trustedHostKeys.mockResolvedValue([]);
+    trustedHostKeys.mockResolvedValue({ keys: [], weakSkipped: 0 });
     await expect(withGitNetwork(spec, fn, { resolver: publicResolver })).rejects.toMatchObject({
       code: "HOST_KEY_UNCONFIRMED",
     });
-    trustedHostKeys.mockResolvedValue([{ keyType: "ssh-ed25519", publicKey: "AAAAC3Nz" }]);
+    trustedHostKeys.mockResolvedValue({
+      keys: [{ keyType: "ssh-ed25519", publicKey: "AAAAC3Nz" }],
+      weakSkipped: 0,
+    });
     await expect(
       withGitNetwork(spec, fn, { resolver: async () => ["127.0.0.1"] }),
     ).rejects.toMatchObject({ code: "PRIVATE_ADDRESS" });

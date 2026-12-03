@@ -14,12 +14,14 @@ import { useForm } from "@tanstack/react-form";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { ExternalLink } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { DEPLOY_KEY_DOCS, type SshKey } from "@/lib/access";
+import { clearServerFieldError, setServerFieldError } from "@/lib/form-server-error";
+import { errorReason, friendly } from "@/utils/friendly-error";
 import { orpc } from "@/utils/orpc";
 
 /** Matches the server's `shortText` cap and its private-key cap. */
@@ -219,7 +221,8 @@ export function ImportKeyDialog({
     ...orpc.sshKeys.import.mutationOptions(),
     // The request carries the private key: keep it out of the mutation cache.
     gcTime: 0,
-    meta: { errorFallbackKey: "dashboard:access.sshKeys.import.failed" },
+    // Refusals show inside the dialog (ImportKeyForm); a toast would sit behind it.
+    meta: { skipGlobalErrorToast: true },
   });
   // The dialog stays mounted, so gcTime alone never drops the variables
   // (private key, passphrase): reset the mutation on every way out.
@@ -239,8 +242,7 @@ export function ImportKeyDialog({
           <ImportKeyForm
             onCancel={close}
             onSubmit={async (input) => {
-              const key = await importKey.mutateAsync(input).catch(() => null);
-              if (!key) return;
+              const key = await importKey.mutateAsync(input);
               importKey.reset();
               invalidate();
               toast.success(t("dashboard:access.sshKeys.import.success", { name: key.name }));
@@ -253,6 +255,28 @@ export function ImportKeyDialog({
   );
 }
 
+/**
+ * After a refusal renders: focus its field and bring its message into view.
+ * A pasted key makes the textarea tall, which would leave the message below
+ * the dialog's sticky footer.
+ */
+function revealRefusal(root: HTMLFormElement | null) {
+  requestAnimationFrame(() => {
+    root?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus({ preventScroll: true });
+    root?.querySelector('[role="alert"]')?.scrollIntoView({ block: "center", inline: "nearest" });
+  });
+}
+
+/**
+ * The import form field a refusal is shown under: the passphrase's own, the
+ * key for any other refusal of the pasted key, or none (shown inline, and
+ * the same values may be sent again).
+ */
+export function importFieldForReason(reason: string | null): "passphrase" | "privateKey" | null {
+  if (!reason?.startsWith("SSH_KEY_")) return null;
+  return reason.startsWith("SSH_KEY_PASSPHRASE_") ? "passphrase" : "privateKey";
+}
+
 function ImportKeyForm({
   onSubmit,
   onCancel,
@@ -261,6 +285,10 @@ function ImportKeyForm({
   onCancel: () => void;
 }) {
   const { t } = useTranslation(["dashboard", "common"]);
+  const formRef = useRef<HTMLFormElement>(null);
+  // A refusal that is not about a field (offline, rate limit, server error):
+  // shown inline without blocking a retry of the same values.
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const form = useForm({
     defaultValues: { name: "", privateKey: "", passphrase: "" },
     validators: {
@@ -283,15 +311,28 @@ function ImportKeyForm({
           ),
       }),
     },
-    onSubmit: async ({ value }) =>
-      onSubmit({
-        name: value.name.trim(),
-        privateKey: value.privateKey.trim(),
-        passphrase: value.passphrase === "" ? undefined : value.passphrase,
-      }),
+    onSubmit: async ({ value }) => {
+      setSubmitError(null);
+      try {
+        await onSubmit({
+          name: value.name.trim(),
+          privateKey: value.privateKey.trim(),
+          passphrase: value.passphrase === "" ? undefined : value.passphrase,
+        });
+      } catch (error) {
+        // Every refusal shows inside the dialog, where the person is looking:
+        // one about the key or passphrase under that field, anything else inline.
+        const message = friendly(error, t("dashboard:access.sshKeys.import.failed"));
+        const field = importFieldForReason(errorReason(error));
+        if (field) setServerFieldError(form, field, message);
+        else setSubmitError(message);
+        revealRefusal(formRef.current);
+      }
+    },
   });
   return (
     <form
+      ref={formRef}
       className="flex min-w-0 flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
@@ -311,7 +352,11 @@ function ImportKeyForm({
           />
         )}
       </form.Field>
-      <form.Field name="privateKey">
+      <form.Field
+        name="privateKey"
+        // A passphrase refusal was about the old key: a new key may need none.
+        listeners={{ onChange: () => clearServerFieldError(form, "passphrase") }}
+      >
         {(field) => (
           <TextareaField
             field={field}
@@ -335,6 +380,11 @@ function ImportKeyForm({
           />
         )}
       </form.Field>
+      {submitError ? (
+        <p role="alert" className="text-sm text-pretty text-destructive">
+          {submitError}
+        </p>
+      ) : null}
       <form.Subscribe selector={(state) => state.isSubmitting}>
         {(isSubmitting) => (
           <FormActions

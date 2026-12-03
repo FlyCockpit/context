@@ -89,7 +89,7 @@ Public HTTPS repository clones, checkouts and generated overviews can be shared 
 | Sign in as another user, set their password or email directly, list their sessions | implemented | none | none | none | — |  |
 | Change site settings (signup toggle) | implemented | none | none | full | `settings.update` |  |
 | View the effective server configuration (COCKPIT_CONTEXT_* limits, model names, OpenRouter/SMTP/backups configured, conversation retention, operator identity, LSP tools and their sandbox: mechanism, Landlock ABI, active protections) | implemented | none | none | full | `settings.runtimeConfig` | Effective configuration; secret presence is reported as booleans. |
-| View the admin overview figures (active and archived user counts, storage used, failed job count, sign-up open) | implemented | none | none | full | `adminOverview.stats` | Counts and totals only; no rows. |
+| View the admin overview figures (active and archived user counts, storage used, failed job count, sign-up open, counts of stored RSA SSH and host keys under 2048 bits) | implemented | none | none | full | `adminOverview.stats` | Counts and totals only; no rows. |
 | View backup freshness on the admin dashboard | implemented | none | none | full | `adminBackups.status` | Off-site freshness monitoring, independent of backup scheduling. |
 | View storage across all repositories | implemented | none | none | full | `adminStorage.list` |  |
 | Delete any clone or checkout | implemented | none | none | full | `adminStorage.delete` |  |

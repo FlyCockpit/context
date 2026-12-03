@@ -7,6 +7,7 @@ import {
   fromStoredEcosystem,
   importSshKey,
   isSafeRefName,
+  isWeakRsaKeyLine,
   normalizeImportedPrivateKey,
   normalizePackageName,
   packageIdentifier,
@@ -16,7 +17,7 @@ import {
   toStoredEcosystem,
   validateRemoteUrl,
 } from "@cockpit-context/repos";
-import { repositoryFailureReason } from "@cockpit-context/repos/errors";
+import { visibleFailureReason } from "@cockpit-context/repos/errors";
 import { invalidateAnswersForPackage } from "@cockpit-context/runs/answer-reuse";
 import { z } from "zod";
 
@@ -159,10 +160,17 @@ export async function validatePackageSource(
   }
   const key = await findOwnedOrThrow({
     find: (args) => prisma.sshKey.findFirst(args),
-    args: { where: { id: source.sshKeyId }, select: { id: true } },
+    args: { where: { id: source.sshKeyId }, select: { id: true, publicKey: true } },
     owner: { field: "ownerId", id: ownerId },
     notFound: "SSH key not found.",
   });
+  if (isWeakRsaKeyLine(key.publicKey)) {
+    throw reasonError(
+      "BAD_REQUEST",
+      "SSH_KEY_WEAK_RSA",
+      "RSA keys under 2048 bits are not used. Choose or add an Ed25519 key or an RSA key of at least 2048 bits.",
+    );
+  }
   return { gitUrl: parsed.remoteUrl, sshKeyId: key.id };
 }
 
@@ -235,11 +243,11 @@ export function serializePackage(row: PackageViewRow) {
           visibility: lower(row.Repository.visibility),
           defaultBranch: row.Repository.defaultBranch,
           lastFetchedAt: row.Repository.lastFetchedAt,
-          /** Why the last clone or fetch failed (a fixed reason, never git output); null unless `failed`. */
-          failureReason:
-            row.Repository.status === "FAILED"
-              ? repositoryFailureReason(row.Repository.lastError)
-              : null,
+          /**
+           * Why the last clone or fetch failed (a fixed reason, never git output): null unless
+           * `failed`, or a usable clone whose fetch was refused for a weak RSA key.
+           */
+          failureReason: visibleFailureReason(row.Repository.status, row.Repository.lastError),
           /**
            * A snapshot's background clone or refresh with a pasted key:
            * `running`, `failed` (with the RepoError code, never git output)

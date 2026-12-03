@@ -286,6 +286,25 @@ describe("resolveTarget", () => {
     warn.mockRestore();
   });
 
+  it.each(["SSH_KEY_WEAK_RSA", "HOST_KEY_WEAK_RSA"] as const)(
+    "does not hide a %s refusal behind stale local refs",
+    async (code) => {
+      const t0 = new Date("2026-03-01T00:00:00Z");
+      const first = await repos.resolveTarget({ package: pkg }, { now: () => t0 });
+      state.failWith = new RepoError(code, "RSA under 2048 bits");
+      await expect(
+        repos.resolveTarget(
+          { package: pkg, ref: "feature" },
+          { now: () => new Date(t0.getTime() + 10 * 60_000) },
+        ),
+      ).rejects.toMatchObject({ code });
+      // The usable clone stays READY; its lastError names the refusal for the package page.
+      const row = fake.repositories.get(first.repositoryId);
+      expect(row).toMatchObject({ status: "READY" });
+      expect(row?.lastError).toMatch(new RegExp(`^${code}: `));
+    },
+  );
+
   it("fetches a commit only the server has by id, through the pinned network path", async () => {
     const now = new Date();
     await repos.resolveTarget({ package: pkg, ref: "main" }, { now: () => now });

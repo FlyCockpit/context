@@ -1170,13 +1170,54 @@ describe("createRunEngine", () => {
 
     it("releases the lease when the checkout cannot be prepared", async () => {
       materialize.mockRejectedValueOnce(
-        Object.assign(new Error("clone failed"), { name: "RepoError", code: "GIT_FAILED" }),
+        Object.assign(new Error("clone failed"), {
+          name: "RepoError",
+          code: "GIT_FAILED",
+          details: {},
+        }),
       );
       const { snapshot } = await startAndFinish();
-      expect(snapshot).toMatchObject({ status: "failed", stopReason: "checkout-failed" });
+      expect(snapshot).toMatchObject({
+        status: "failed",
+        stopReason: "checkout-failed",
+        failure: { reason: "GIT_FAILED" },
+      });
       expect(snapshot.error).toContain("GIT_FAILED");
       expect(exploreRun).not.toHaveBeenCalled();
       expect(store.heldLeases()).toEqual([]);
+    });
+
+    it("keeps the client-safe reason when the checkout's fetch refuses a weak RSA key", async () => {
+      materialize.mockRejectedValueOnce(
+        Object.assign(new Error("stored RSA key is under 2048 bits"), {
+          name: "RepoError",
+          code: "HOST_KEY_WEAK_RSA",
+          details: { host: "git.example.com", port: 2222 },
+        }),
+      );
+      const { snapshot, started } = await startAndFinish();
+      expect(snapshot).toMatchObject({
+        status: "failed",
+        stopReason: "checkout-failed",
+        failure: { reason: "HOST_KEY_WEAK_RSA", host: "git.example.com", port: 2222 },
+      });
+      expect(store.runs.get(started.runId)?.failure).toEqual({
+        reason: "HOST_KEY_WEAK_RSA",
+        host: "git.example.com",
+        port: 2222,
+      });
+      // Read back for a later get_query_result, too.
+      const stored = await makeEngine().waitForRun({
+        ownerId: OWNER,
+        runId: started.runId,
+        timeoutMs: 0,
+      });
+      expect(stored.failure).toEqual({
+        reason: "HOST_KEY_WEAK_RSA",
+        host: "git.example.com",
+        port: 2222,
+      });
+      expect(exploreRun).not.toHaveBeenCalled();
     });
 
     it("renews the lease while queued and fails if the checkout vanished meanwhile", async () => {

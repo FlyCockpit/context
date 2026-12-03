@@ -85,6 +85,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 const { normalizeImportedPrivateKey, parseKeyscanOutput } = await import("./ssh-tools");
 const { OPENSSH_PRIVATE_KEY_ARMOR, pemArmor } = await import("./openssh");
 const { RepoError } = await import("./errors");
+const { rsaPrivateKeyPem } = await import("./test-support/rsa-keys");
 
 const actualChildProcess =
   await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -247,6 +248,30 @@ describe.skipIf(!hasSshKeygen)(
       const result = await normalizeImportedPrivateKey(key.privateKey, undefined);
       expect(result.publicKey.keyType).toBe("ssh-rsa");
       expect(result.privateKey.startsWith(OPENSSH_PRIVATE_KEY_ARMOR.begin)).toBe(true);
+    });
+
+    it("refuses RSA keys under 2048 bits and removes the key file", async () => {
+      const openssh = await makeKey("rsa1024", ["-t", "rsa", "-b", "1024", "-N", ""]);
+      await expect(
+        normalizeImportedPrivateKey(openssh.privateKey, undefined),
+      ).rejects.toMatchObject({ code: "SSH_KEY_WEAK_RSA" });
+      await expect(
+        normalizeImportedPrivateKey(rsaPrivateKeyPem(2047), undefined),
+      ).rejects.toMatchObject({ code: "SSH_KEY_WEAK_RSA" });
+      expect(await tmpIsEmpty()).toBe(true);
+    });
+
+    it("refuses a passphrase-protected 1024-bit RSA key after unlocking it", async () => {
+      const key = await makeKey("rsa1024-locked", ["-t", "rsa", "-b", "1024", "-N", "pass-1"]);
+      await expect(normalizeImportedPrivateKey(key.privateKey, "pass-1")).rejects.toMatchObject({
+        code: "SSH_KEY_WEAK_RSA",
+      });
+      expect(await tmpIsEmpty()).toBe(true);
+    });
+
+    it("accepts a 2048-bit PEM RSA key", async () => {
+      const result = await normalizeImportedPrivateKey(rsaPrivateKeyPem(2048), undefined);
+      expect(result.publicKey.keyType).toBe("ssh-rsa");
     });
 
     it("rejects garbage and non-keys", async () => {

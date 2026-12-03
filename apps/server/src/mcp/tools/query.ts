@@ -436,6 +436,10 @@ export function queryResult(snapshot: RunSnapshot, version: VersionResolved | nu
       content_trust: "untrusted_dependency_derived" as const,
     };
   }
+  const weakKey = snapshot.failure?.reason;
+  if (weakKey === "SSH_KEY_WEAK_RSA" || weakKey === "HOST_KEY_WEAK_RSA") {
+    return { ...base, status: snapshot.status, message: weakKeyMessage(weakKey, "the dependency") };
+  }
   return {
     ...base,
     status: snapshot.status,
@@ -443,6 +447,13 @@ export function queryResult(snapshot: RunSnapshot, version: VersionResolved | nu
       (snapshot.stopReason && STOP_MESSAGES[snapshot.stopReason]) ??
       "The investigation did not produce an answer. Try asking again.",
   };
+}
+
+/** What the user must do about an RSA key under 2048 bits that Cockpit Context no longer uses. */
+function weakKeyMessage(code: "SSH_KEY_WEAK_RSA" | "HOST_KEY_WEAK_RSA", identifier: string) {
+  return code === "SSH_KEY_WEAK_RSA"
+    ? `Cockpit Context cannot clone ${identifier}: its SSH key is RSA under 2048 bits, which is no longer used. Ask the user to replace the key in Cockpit Context (Access → SSH keys: generate or import an Ed25519 key or an RSA key of at least 2048 bits, add it as a deploy key, and choose it on this dependency).`
+    : `Cockpit Context cannot clone ${identifier}: the git host's confirmed SSH key is RSA under 2048 bits, which is no longer used. Ask the user to confirm an Ed25519, ECDSA or stronger RSA host key in Cockpit Context (Access → Known hosts), then try again.`;
 }
 
 export function queryUsage(spend: QuerySpend): QueryUsage {
@@ -541,6 +552,12 @@ export function repoErrorToToolError(error: RepoError, identifier: string): McpT
         `Cockpit Context cannot clone ${identifier}: the git host's SSH key is not confirmed. Ask the user to confirm the host in Cockpit Context (Access → Known hosts), then try again.`,
         { host: error.details.host ?? null },
       );
+    case "HOST_KEY_WEAK_RSA":
+      return new McpToolError("HOST_KEY_WEAK_RSA", weakKeyMessage(error.code, identifier), {
+        host: error.details.host ?? null,
+      });
+    case "SSH_KEY_WEAK_RSA":
+      return new McpToolError("SSH_KEY_WEAK_RSA", weakKeyMessage(error.code, identifier));
     case "SSH_KEY_REQUIRED":
     case "SSH_KEY_NOT_FOUND":
     case "SSH_KEY_UNREADABLE":

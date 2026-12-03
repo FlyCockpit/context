@@ -1,3 +1,5 @@
+import { generateKeyPairSync } from "node:crypto";
+
 import { createRouterClient, ORPCError } from "@orpc/server";
 import type { MockInstance } from "vitest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,6 +38,27 @@ const { invalidateAnswersForPackage } = await import("@cockpit-context/runs/answ
 
 const { default: prisma } = await import("@cockpit-context/db");
 const repos = await import("@cockpit-context/repos");
+
+const ED25519_LINE =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl cockpit-context";
+/** A 1024-bit `ssh-rsa` public key line, built from a fresh Node RSA key. */
+const WEAK_RSA_LINE = (() => {
+  const { publicKey } = generateKeyPairSync("rsa", { modulusLength: 1024 });
+  const jwk = publicKey.export({ format: "jwk" });
+  const field = (body: Buffer) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(body.length);
+    return Buffer.concat([length, body]);
+  };
+  const mpint = (value: Buffer) =>
+    field(value[0]! & 0x80 ? Buffer.concat([Buffer.from([0]), value]) : value);
+  const blob = Buffer.concat([
+    field(Buffer.from("ssh-rsa")),
+    mpint(Buffer.from(jwk.e ?? "", "base64url")),
+    mpint(Buffer.from(jwk.n ?? "", "base64url")),
+  ]).toString("base64");
+  return `ssh-rsa ${blob} cockpit-context`;
+})();
 const { packagesRouter } = await import("./packages");
 
 const db = prisma as unknown as {
@@ -269,6 +292,30 @@ describe("packagesRouter", () => {
       ).rejects.toSatisfy(expectCode("NOT_FOUND"));
       expect(db.sshKey.findFirst.mock.calls[0]?.[0].where).toEqual({
         AND: [{ id: "someone-elses-key" }, { ownerId: "user-a" }],
+      });
+      expect(db.package.create).not.toHaveBeenCalled();
+    });
+
+    it("refuses a saved RSA key under 2048 bits, with a reason that says to replace it", async () => {
+      validateRemoteUrl.mockResolvedValue({
+        kind: "ssh",
+        host: "git.example.com",
+        port: 22,
+        remoteUrl: "git@git.example.com:a/b",
+        remoteKey: "ssh://git@git.example.com/~/a/b",
+      });
+      db.sshKey.findFirst.mockResolvedValue({ id: "old-rsa", publicKey: WEAK_RSA_LINE });
+      await expect(
+        client().create({
+          ecosystem: "git",
+          name: "a/b",
+          gitUrl: "git@git.example.com:a/b",
+          sshKeyId: "old-rsa",
+        }),
+      ).rejects.toSatisfy((error: ORPCError<string, { reason: string }>) => {
+        expect(error.code).toBe("BAD_REQUEST");
+        expect(error.data.reason).toBe("SSH_KEY_WEAK_RSA");
+        return true;
       });
       expect(db.package.create).not.toHaveBeenCalled();
     });
@@ -586,6 +633,30 @@ describe("one-time SSH packages", () => {
     await assertNoPersistedSecret();
   });
 
+  it.each([false, true])(
+    "refuses a pasted RSA key under 2048 bits on update (save: %s) before any work",
+    async (save) => {
+      db.package.findFirst.mockResolvedValue(snapshot);
+      vi.mocked(repos.normalizeImportedPrivateKey).mockRejectedValueOnce(
+        new repos.RepoError("SSH_KEY_WEAK_RSA", key.privateKey),
+      );
+      // Its own user: the shared owner's per-user key-write budget is spent by other tests.
+      await expect(
+        client(sessionContext({ id: `weak-updater-${save}` })).updateSnapshot({
+          id: snapshot.id,
+          key: save ? { ...key, save: true, name: "deploy" } : key,
+        }),
+      ).rejects.toMatchObject({
+        data: { reason: "SSH_KEY_WEAK_RSA" },
+        message: expect.not.stringContaining(key.privateKey),
+      });
+      expect(repos.updateSnapshotRepository).not.toHaveBeenCalled();
+      expect(repos.importSshKey).not.toHaveBeenCalled();
+      expect(db.package.updateMany).not.toHaveBeenCalled();
+      await assertNoPersistedSecret();
+    },
+  );
+
   it("with save, stores the key, turns the package into an SSH package and queues a normal fetch", async () => {
     const { enqueueJob } = await import("@cockpit-context/jobs");
     db.package.findFirst.mockResolvedValue(snapshot);
@@ -787,7 +858,7 @@ describe("one-time SSH packages", () => {
       .mockResolvedValueOnce(snapshot)
       .mockResolvedValueOnce(snapshot)
       .mockResolvedValueOnce(packageRow());
-    db.sshKey.findFirst.mockResolvedValue({ id: "saved-key" });
+    db.sshKey.findFirst.mockResolvedValue({ id: "saved-key", publicKey: ED25519_LINE });
     await owner().update({ id: snapshot.id, sshKeyId: "saved-key" });
     expect(db.sshKey.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -829,7 +900,7 @@ describe("one-time SSH packages", () => {
       .mockResolvedValueOnce(snapshot)
       .mockResolvedValueOnce(snapshot)
       .mockResolvedValueOnce(packageRow());
-    db.sshKey.findFirst.mockResolvedValue({ id: "saved-key" });
+    db.sshKey.findFirst.mockResolvedValue({ id: "saved-key", publicKey: ED25519_LINE });
     await owner().update({ id: snapshot.id, sshKeyId: "saved-key" });
     expect(seen?.aborted).toBe(true);
     await settle();
@@ -838,7 +909,7 @@ describe("one-time SSH packages", () => {
   it("answers CONFLICT / REPOSITORY_BUSY when converting waits too long for the package's gate", async () => {
     const { PACKAGE_GATE_WAIT_MS, withSnapshotPackageGate } = await import("../lib/snapshot-tasks");
     db.package.findFirst.mockResolvedValue(snapshot);
-    db.sshKey.findFirst.mockResolvedValue({ id: "saved-key" });
+    db.sshKey.findFirst.mockResolvedValue({ id: "saved-key", publicKey: ED25519_LINE });
     vi.useFakeTimers();
     let release: () => void = () => {};
     try {
@@ -913,6 +984,21 @@ describe("one-time SSH packages", () => {
       data: { reason: code },
       message: expect.not.stringContaining(key.privateKey),
     });
+    expect(db.package.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses a pasted RSA key under 2048 bits on create without echoing it or creating anything", async () => {
+    vi.mocked(repos.normalizeImportedPrivateKey).mockRejectedValueOnce(
+      new repos.RepoError("SSH_KEY_WEAK_RSA", key.privateKey),
+    );
+    // Its own user: the shared owner's per-user key-write budget is spent by other tests.
+    await expect(
+      client(sessionContext({ id: "weak-creator" })).create(input),
+    ).rejects.toMatchObject({
+      data: { reason: "SSH_KEY_WEAK_RSA" },
+      message: expect.not.stringContaining(key.privateKey),
+    });
+    expect(repos.createSnapshotRepositoryRow).not.toHaveBeenCalled();
     expect(db.package.create).not.toHaveBeenCalled();
   });
 

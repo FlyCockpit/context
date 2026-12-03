@@ -7,7 +7,7 @@ import {
   REQUEST_LOCK_WAIT_MS,
   totalStorageBytes,
 } from "@cockpit-context/repos";
-import { repositoryFailureReason } from "@cockpit-context/repos/errors";
+import { visibleFailureReason } from "@cockpit-context/repos/errors";
 import { pruneStorageJob } from "@cockpit-context/repos/jobs";
 import { z } from "zod";
 
@@ -36,6 +36,7 @@ function repositorySelect(now: Date) {
     status: true,
     // Read only to classify a failure (`failureReason`); never sent.
     lastError: true,
+    snapshotSyncError: true,
     isSnapshot: true,
     diskBytes: true,
     lastUsedAt: true,
@@ -69,8 +70,11 @@ function serializeRepository(row: RepositoryRow) {
     /** Private clones only; public clones are shared and have no owner. */
     ownerEmail: row.visibility === "PRIVATE" ? (row.Owner?.email ?? null) : null,
     status: lower(row.status),
-    /** Why the last clone or fetch failed (a fixed reason, never git output); null unless `failed`. */
-    failureReason: row.status === "FAILED" ? repositoryFailureReason(row.lastError) : null,
+    /**
+     * Why the last clone or fetch failed (a fixed reason, never git output): null unless `failed`,
+     * or a usable clone whose fetch was refused for a weak RSA key.
+     */
+    failureReason: visibleFailureReason(row.status, row.lastError, row.snapshotSyncError),
     isSnapshot: row.isSnapshot,
     diskBytes: Number(row.diskBytes),
     lastUsedAt: row.lastUsedAt,

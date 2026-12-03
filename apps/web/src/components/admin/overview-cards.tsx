@@ -118,6 +118,22 @@ export function AdminOverviewCards({ lang }: { lang: string }) {
           className="flex-row flex-wrap justify-start py-0 text-left"
         />
       )}
+      {data && data.weakRsaKeys.sshKeys + data.weakRsaKeys.knownHosts > 0 && (
+        <div
+          role="status"
+          className="flex gap-3 rounded-lg bg-state-warning-bg p-4 text-sm text-state-warning"
+        >
+          <AlertTriangle aria-hidden="true" className="size-5 shrink-0" />
+          <p>
+            {t("admin:overview.weakRsa.notice", {
+              sshKeys: t("admin:overview.weakRsa.sshKeys", { count: data.weakRsaKeys.sshKeys }),
+              knownHosts: t("admin:overview.weakRsa.knownHosts", {
+                count: data.weakRsaKeys.knownHosts,
+              }),
+            })}
+          </p>
+        </div>
+      )}
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {cards.map((card) => (
           <Card

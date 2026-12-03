@@ -426,10 +426,11 @@ function RepositoryStatus({ pkg }: { pkg: PackageDetail }) {
         </span>
       ) : null}
       {pkg.isSnapshot ? <SnapshotSyncNote pkg={pkg} /> : null}
-      {repository.status === "failed" &&
+      {repository.failureReason &&
       !snapshotBusy(pkg) &&
       repository.snapshotSync.status !== "failed" ? (
-        // A snapshot's own sync failure is explained by SnapshotSyncNote.
+        // A snapshot's own sync failure is explained by SnapshotSyncNote. Set
+        // for a failed clone, or a usable one whose fetch refused a weak RSA key.
         <RepositoryFailureNote reason={repository.failureReason} audience="owner" />
       ) : null}
     </span>

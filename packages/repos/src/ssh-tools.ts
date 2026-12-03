@@ -6,6 +6,8 @@ import path from "node:path";
 
 import { RepoError } from "./errors";
 import {
+  isWeakRsaKey,
+  MIN_RSA_BITS,
   OPENSSH_PRIVATE_KEY_ARMOR,
   type PublicKey,
   parsePublicKey,
@@ -206,6 +208,9 @@ export async function normalizeImportedPrivateKey(
     const publicKey = parsePublicKeyLine(derived.stdout);
     if (!publicKey) {
       throw new RepoError("SSH_KEY_UNSUPPORTED", `Unsupported key type ${keyType || "unknown"}.`);
+    }
+    if (isWeakRsaKey(publicKey.keyType, publicKey.publicKey)) {
+      throw new RepoError("SSH_KEY_WEAK_RSA", `RSA keys need at least ${MIN_RSA_BITS} bits.`);
     }
     const privateKey = await readFile(keyPath, "utf8");
     if (!privateKey.startsWith(OPENSSH_PRIVATE_KEY_ARMOR.begin)) {

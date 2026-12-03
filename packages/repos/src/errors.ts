@@ -30,6 +30,11 @@ export type RepoErrorCode =
   | "SSH_KEY_PASSPHRASE_LINE_BREAK"
   /** The key type is not one we accept (DSA, unknown). */
   | "SSH_KEY_UNSUPPORTED"
+  /**
+   * An RSA key under 2048 bits (openssh.ts `MIN_RSA_BITS`): refused on import,
+   * and a stored one is no longer used until its owner replaces it.
+   */
+  | "SSH_KEY_WEAK_RSA"
   /** The caller already has a key with this fingerprint. */
   | "SSH_KEY_DUPLICATE"
   /** `COCKPIT_CONTEXT_ENCRYPTION_KEYS` is unset, or lacks the version a row was written with. */
@@ -38,6 +43,11 @@ export type RepoErrorCode =
   | "SSH_KEY_UNREADABLE"
   /** No pinned or user-confirmed host key for an SSH host: confirm one first. */
   | "HOST_KEY_UNCONFIRMED"
+  /**
+   * An RSA host key under 2048 bits: refused at confirmation, and a stored one
+   * is skipped, so a host with only such keys needs a stronger key confirmed.
+   */
+  | "HOST_KEY_WEAK_RSA"
   /** The host name or port given for a host-key scan or confirmation is invalid. */
   | "INVALID_HOST"
   /** `ssh-keyscan` returned no usable keys. */
@@ -67,7 +77,7 @@ export type RepoErrorCode =
 export type RepoErrorDetails = {
   /** Up to 10 semver-sorted tag names near the requested version. */
   nearestTags?: string[];
-  /** For HOST_KEY_UNCONFIRMED: the host and port to confirm. */
+  /** For HOST_KEY_UNCONFIRMED / HOST_KEY_WEAK_RSA: the host and port to confirm. */
   host?: string;
   port?: number;
   /** For INVALID_REMOTE_URL: which rule failed. */
@@ -82,9 +92,11 @@ const PERMANENT_CODES: ReadonlySet<RepoErrorCode> = new Set<RepoErrorCode>([
   "SSH_KEY_NOT_FOUND",
   "SSH_KEY_INVALID",
   "SSH_KEY_UNSUPPORTED",
+  "SSH_KEY_WEAK_RSA",
   "ENCRYPTION_UNAVAILABLE",
   "SSH_KEY_UNREADABLE",
   "HOST_KEY_UNCONFIRMED",
+  "HOST_KEY_WEAK_RSA",
   "INVALID_REF",
   "REPOSITORY_NOT_FOUND",
   "PACKAGE_SNAPSHOT_REF_MISSING",
@@ -148,6 +160,8 @@ export type RepositoryFailureReason =
   | "invalidUrl"
   | "privateAddress"
   | "sshKey"
+  | "weakSshKey"
+  | "weakHostKey"
   | "snapshot"
   | "other";
 
@@ -156,6 +170,8 @@ const REASON_BY_CODE: Partial<Record<RepoErrorCode, RepositoryFailureReason>> = 
   PRIVATE_ADDRESS: "privateAddress",
   HOST_UNRESOLVABLE: "unreachable",
   HOST_KEY_UNCONFIRMED: "hostKey",
+  HOST_KEY_WEAK_RSA: "weakHostKey",
+  SSH_KEY_WEAK_RSA: "weakSshKey",
   SSH_KEY_REQUIRED: "sshKey",
   SSH_KEY_NOT_FOUND: "sshKey",
   SSH_KEY_INVALID: "sshKey",
@@ -188,6 +204,27 @@ const GIT_OUTPUT_REASONS: ReadonlyArray<[RegExp, RepositoryFailureReason]> = [
 ];
 
 const CODE_PREFIX = /^([A-Z][A-Z_]+): /;
+
+/**
+ * The failure reason to show for a repository row: any reason while it is
+ * `FAILED`; for a usable (`READY`) clone whose last fetch failed, only a weak
+ * RSA key refusal, since that will not clear until the owner replaces the key.
+ * A snapshot keeps only "Snapshot operation failed." in `lastError`; its
+ * failed sync's code (`snapshotSyncError`) names a weak-key refusal instead.
+ */
+export function visibleFailureReason(
+  status: string,
+  lastError: string | null,
+  snapshotSyncError: string | null = null,
+): RepositoryFailureReason | null {
+  const snapshotReason = snapshotSyncError
+    ? REASON_BY_CODE[snapshotSyncError as RepoErrorCode]
+    : undefined;
+  if (snapshotReason === "weakSshKey" || snapshotReason === "weakHostKey") return snapshotReason;
+  if (status === "FAILED") return repositoryFailureReason(lastError);
+  const reason = repositoryFailureReason(lastError);
+  return reason === "weakSshKey" || reason === "weakHostKey" ? reason : null;
+}
 
 export function repositoryFailureReason(lastError: string | null): RepositoryFailureReason {
   if (!lastError) return "other";
