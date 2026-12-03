@@ -95,7 +95,7 @@ Read [CONTRIBUTING.md](./CONTRIBUTING.md) and the [Code of Conduct](./CODE_OF_CO
 
 ## Security
 
-Report vulnerabilities through [GitHub private vulnerability reporting](https://github.com/FlyCockpit/context/security/advisories/new). See [SECURITY.md](./SECURITY.md).
+Report vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/FlyCockpit/context/security/advisories/new) or by email to [security@flycockpit.app](mailto:security@flycockpit.app). See [SECURITY.md](./SECURITY.md).
 
 ## License
 
