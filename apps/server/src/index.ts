@@ -5,7 +5,13 @@ import "@cockpit-context/env/load-dotenv";
 import { createHash } from "node:crypto";
 import { type CredentialKind, createContext } from "@cockpit-context/api/context";
 import { appRouter } from "@cockpit-context/api/routers/index";
-import { auth, passwordPepper, type Session } from "@cockpit-context/auth";
+import {
+  auth,
+  drainAuthEmailDeliveries,
+  passwordPepper,
+  pendingAuthEmailDeliveries,
+  type Session,
+} from "@cockpit-context/auth";
 import { issueBootstrapTokenIfNeeded } from "@cockpit-context/auth/bootstrap-token";
 import { handlePasswordAuthRequest } from "@cockpit-context/auth/password-auth-handler";
 import { syncPasswordPepper } from "@cockpit-context/auth/password-pepper-store";
@@ -225,6 +231,14 @@ app.get("/health", (c) => c.json({ ok: true }));
 const buildCommit = readBuildCommit();
 const lifecycle = createServerLifecycle();
 lifecycle.onShutdown(() => mcpEndpoints.close());
+lifecycle.addPostHttpDrain(async (budgetMs) => {
+  const drained = await drainAuthEmailDeliveries(budgetMs);
+  if (!drained) {
+    console.warn(
+      `[server] Auth email drain incomplete after ${budgetMs}ms (${pendingAuthEmailDeliveries()} in flight)`,
+    );
+  }
+});
 
 // The drain answer comes BEFORE the limiter, and must stay there. During a
 // rolling deploy the load balancer polls readiness about once a second and the
@@ -621,7 +635,7 @@ await syncPasswordPepper(prisma, passwordPepper);
 await lifecycle.start((onReady) =>
   serve(
     {
-      fetch: app.fetch,
+      fetch: (request, envInfo) => lifecycle.trackRequest(() => app.fetch(request, envInfo)),
       port: listenPort,
       // Node's default keepAliveTimeout (5s) is shorter than the idle-reuse window of
       // fronting proxies (nginx keepalive_timeout defaults to 60-75s; Traefik similar),

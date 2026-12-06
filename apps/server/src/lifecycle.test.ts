@@ -23,7 +23,9 @@ vi.mock("./jobs/index.js", () => ({
 }));
 const listeners = new Map<string, (...args: unknown[]) => void>();
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+  });
   vi.resetModules();
   vi.resetAllMocks();
   listeners.clear();
@@ -195,7 +197,6 @@ describe("createServerLifecycle", () => {
   });
 
   it("exits on an unclean job drain without closing the shared client", async () => {
-    vi.useFakeTimers();
     state.stop.mockResolvedValue(false);
     const { createServerLifecycle } = await import("./lifecycle");
     const lifecycle = createServerLifecycle();
@@ -210,7 +211,6 @@ describe("createServerLifecycle", () => {
   });
 
   it("bounds hung startup cancellation and refuses later listener admission", async () => {
-    vi.useFakeTimers();
     state.start.mockImplementation(() => new Promise(() => {}));
     const { createServerLifecycle } = await import("./lifecycle");
     const lifecycle = createServerLifecycle();
@@ -225,7 +225,6 @@ describe("createServerLifecycle", () => {
   });
 
   it("drains HTTP and jobs, preserves a fatal exit arriving during a signal drain", async () => {
-    vi.useFakeTimers();
     let finish: (() => void) | undefined;
     state.stop.mockImplementation(
       () =>
@@ -279,9 +278,142 @@ describe("createServerLifecycle", () => {
     expect(listen).not.toHaveBeenCalled();
   });
 
-  it("the real entrypoint wires lifecycle readiness into a Postgres-only /ready", () => {
+  it("runs post-HTTP drains after a delayed HTTP request finishes scheduling work and before disconnecting Postgres", async () => {
+    const { createServerLifecycle } = await import("./lifecycle");
+    const lifecycle = createServerLifecycle();
+    let finishHttpClose: (() => void) | undefined;
+    let scheduledDuringHttp = false;
+    let receivedBudget: number | undefined;
+    lifecycle.addPostHttpDrain(async (budgetMs) => {
+      receivedBudget = budgetMs;
+      expect(scheduledDuringHttp).toBe(true);
+      state.events.push("post-http-drain");
+    });
+    const close = vi.fn((cb: () => void) => {
+      finishHttpClose = () => {
+        scheduledDuringHttp = true;
+        state.events.push("late-request-scheduled");
+        state.events.push("http-closed");
+        cb();
+      };
+    });
+    await lifecycle.start(() => ({ close, closeIdleConnections: vi.fn() }));
+    listeners.get("SIGTERM")?.();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(close).toHaveBeenCalledOnce();
+    expect(state.events).not.toContain("post-http-drain");
+    expect(state.disconnectDb).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    finishHttpClose?.();
+    await vi.waitFor(() => expect(state.disconnectDb).toHaveBeenCalledOnce());
+    expect(receivedBudget).toBe(5_000);
+    const lateIdx = state.events.indexOf("late-request-scheduled");
+    const httpIdx = state.events.indexOf("http-closed");
+    const drainIdx = state.events.indexOf("post-http-drain");
+    const dbIdx = state.events.indexOf("db-disconnect");
+    expect(lateIdx).toBeGreaterThan(-1);
+    expect(httpIdx).toBeGreaterThan(lateIdx);
+    expect(drainIdx).toBeGreaterThan(httpIdx);
+    expect(dbIdx).toBeGreaterThan(drainIdx);
+    expect(process.exit).toHaveBeenCalledWith(0);
+  });
+
+  it("skips post-HTTP drains when HTTP drain times out with active requests", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { createServerLifecycle } = await import("./lifecycle");
+      const lifecycle = createServerLifecycle();
+      lifecycle.addPostHttpDrain(async () => {
+        state.events.push("post-http-drain");
+      });
+      const close = vi.fn();
+      await lifecycle.start(() => ({ close, closeIdleConnections: vi.fn() }));
+      listeners.get("SIGTERM")?.();
+      await vi.advanceTimersByTimeAsync(5_000 + 10_000);
+      await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(1));
+      expect(state.events).not.toContain("post-http-drain");
+      expect(state.disconnectDb).not.toHaveBeenCalled();
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining("HTTP drain timed-out"));
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("waits for tracked async handlers after client disconnect closes sockets before running post-HTTP drains", async () => {
+    const { createServerLifecycle } = await import("./lifecycle");
+    const lifecycle = createServerLifecycle();
+    let finishHandler!: () => void;
+    let scheduledByHandler = false;
+    lifecycle.addPostHttpDrain(async () => {
+      expect(scheduledByHandler).toBe(true);
+      state.events.push("post-http-drain");
+    });
+    const close = vi.fn((cb: () => void) => {
+      state.events.push("sockets-closed");
+      cb();
+    });
+    await lifecycle.start(() => ({ close, closeIdleConnections: vi.fn() }));
+    const inFlight = lifecycle.trackRequest(
+      () =>
+        new Promise<void>((resolve) => {
+          finishHandler = () => {
+            scheduledByHandler = true;
+            state.events.push("handler-scheduled");
+            resolve();
+          };
+        }),
+    );
+    listeners.get("SIGTERM")?.();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(state.events).toContain("sockets-closed");
+    expect(state.events).not.toContain("post-http-drain");
+    expect(state.disconnectDb).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    finishHandler();
+    await inFlight;
+    await vi.waitFor(() => expect(state.disconnectDb).toHaveBeenCalledOnce());
+    const closedIdx = state.events.indexOf("sockets-closed");
+    const handlerIdx = state.events.indexOf("handler-scheduled");
+    const drainIdx = state.events.indexOf("post-http-drain");
+    const dbIdx = state.events.indexOf("db-disconnect");
+    expect(handlerIdx).toBeGreaterThan(closedIdx);
+    expect(drainIdx).toBeGreaterThan(handlerIdx);
+    expect(dbIdx).toBeGreaterThan(drainIdx);
+    expect(process.exit).toHaveBeenCalledWith(0);
+  });
+
+  it("exits 1 without disconnecting Postgres if a tracked handler outlives the HTTP drain budget", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { createServerLifecycle } = await import("./lifecycle");
+      const lifecycle = createServerLifecycle();
+      lifecycle.addPostHttpDrain(async () => {
+        state.events.push("post-http-drain");
+      });
+      const close = vi.fn((cb: () => void) => cb());
+      await lifecycle.start(() => ({ close, closeIdleConnections: vi.fn() }));
+      void lifecycle.trackRequest(() => new Promise<void>(() => {}));
+      listeners.get("SIGTERM")?.();
+      await vi.advanceTimersByTimeAsync(5_000 + 10_000);
+      await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(1));
+      expect(state.events).not.toContain("post-http-drain");
+      expect(state.disconnectDb).not.toHaveBeenCalled();
+      expect(errorLog).toHaveBeenCalledWith(
+        expect.stringContaining("Active HTTP handlers did not settle"),
+      );
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("the real entrypoint wires lifecycle readiness, request tracking, and post-HTTP drain into a Postgres-only /ready", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     expect(source).toContain("const lifecycle = createServerLifecycle()");
+    expect(source).toContain("lifecycle.addPostHttpDrain(");
+    expect(source).toContain("drainAuthEmailDeliveries(budgetMs)");
+    expect(source).toContain("lifecycle.trackRequest(() => app.fetch(request, envInfo))");
     expect(source).toContain("await lifecycle.start((onReady) =>");
     expect(source).toContain("onReady();");
     expect(source.match(/readBuildCommit\(\)/g)).toHaveLength(1);

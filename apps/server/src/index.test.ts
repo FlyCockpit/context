@@ -162,3 +162,32 @@ describe("/api/auth password writes", () => {
     expect(state.withPasswordWriteLock).not.toHaveBeenCalled();
   });
 });
+
+describe("auth email post-HTTP drain wiring", () => {
+  it("registers the auth email drain and logs sanitized incomplete warnings", async () => {
+    const drainStart = source.indexOf("lifecycle.addPostHttpDrain(");
+    const drainEnd = source.indexOf("\n});", drainStart) + "\n});".length;
+    if (drainStart < 0 || drainEnd <= drainStart) {
+      throw new Error("Auth email post-HTTP drain registration missing");
+    }
+    const hooks: Array<(budgetMs: number) => Promise<void>> = [];
+    const drainAuthEmailDeliveries = vi.fn(async () => false);
+    const pendingAuthEmailDeliveries = vi.fn(() => 2);
+    const warn = vi.fn();
+    runInNewContext(source.slice(drainStart, drainEnd), {
+      lifecycle: {
+        addPostHttpDrain: (hook: (budgetMs: number) => Promise<void>) => hooks.push(hook),
+      },
+      drainAuthEmailDeliveries,
+      pendingAuthEmailDeliveries,
+      console: { warn },
+    });
+    expect(hooks).toHaveLength(1);
+    await hooks[0]?.(1_500);
+    expect(drainAuthEmailDeliveries).toHaveBeenCalledWith(1_500);
+    expect(warn).toHaveBeenCalledOnce();
+    const message = String(warn.mock.calls[0]?.[0]);
+    expect(message).toContain("1500ms");
+    expect(message).toContain("2 in flight");
+  });
+});

@@ -14,6 +14,47 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): 
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+type DrainableServer = {
+  close(callback: (error?: Error) => void): unknown;
+  closeIdleConnections?(): void;
+};
+
+type HttpDrainOutcome = "closed" | "timed-out" | "failed";
+
+const SHUTDOWN_WATCHDOG_MS = 25_000;
+const SHUTDOWN_TEARDOWN_RESERVE_MS = 2_000;
+const SHUTDOWN_DRAIN_BUDGET_MS = SHUTDOWN_WATCHDOG_MS - SHUTDOWN_TEARDOWN_RESERVE_MS;
+const PROXY_DRAIN_DELAY_MS = 5_000;
+const HTTP_DRAIN_TIMEOUT_MS = 10_000;
+const POST_HTTP_DRAIN_MAX_MS = 5_000;
+
+function drainHttpServer(server: DrainableServer): Promise<HttpDrainOutcome> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (outcome: HttpDrainOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      resolve(outcome);
+    };
+    const timeout = setTimeout(() => {
+      console.error(`[server] HTTP drain timed-out after ${HTTP_DRAIN_TIMEOUT_MS}ms`);
+      finish("timed-out");
+    }, HTTP_DRAIN_TIMEOUT_MS);
+    // close() also waits on idle keep-alive sockets; release them now so only
+    // in-flight requests hold the drain.
+    server.closeIdleConnections?.();
+    server.close((error) => {
+      if (error) {
+        console.error("[server] Error closing HTTP server:", error.message);
+        finish("failed");
+        return;
+      }
+      finish("closed");
+    });
+  });
+}
+
 /**
  * The HTTP host owns signals before dependency startup or the first job.
  *
@@ -21,7 +62,9 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): 
  * job runner starts (it recovers orphaned `running` rows first) → the HTTP
  * listener opens and marks the instance ready. Shutdown: /ready
  * flips to 503 at once, the runner stops claiming and drains while HTTP drains,
- * and only then is the heartbeat stopped and the shared Prisma client disconnected.
+ * post-HTTP tasks (such as off-path auth emails) drain after active HTTP
+ * handlers settle, and only then is the heartbeat stopped and the shared Prisma
+ * client disconnected.
  */
 export function createServerLifecycle() {
   const startup = new AbortController();
@@ -30,13 +73,13 @@ export function createServerLifecycle() {
   let starting: Promise<BackgroundJobs> | undefined;
   // closeIdleConnections exists on plain HTTP servers (Node >= 18.2); hono's
   // serve() return union also admits Http2 servers, which lack it — hence optional.
-  let server:
-    | { close(callback: (error?: Error) => void): unknown; closeIdleConnections?(): void }
-    | undefined;
+  let server: DrainableServer | undefined;
   let closing: Promise<void> | undefined;
   let claimed = false;
   let exitCode = 0;
   const shutdownHooks: Array<() => Promise<void> | void> = [];
+  const postHttpDrains: Array<(budgetMs: number) => Promise<void>> = [];
+  const activeRequests = new Set<Promise<void>>();
 
   function requireRunning() {
     if (startup.signal.aborted) throw new Error("Server startup cancelled.");
@@ -62,7 +105,8 @@ export function createServerLifecycle() {
     if (code) exitCode = code;
     if (closing) return closing;
     // Set the process watchdog before cancellation invokes any callbacks.
-    const watchdog = setTimeout(() => process.exit(exitCode || 1), 25_000);
+    const watchdog = setTimeout(() => process.exit(exitCode || 1), SHUTDOWN_WATCHDOG_MS);
+    const drainDeadline = performance.now() + SHUTDOWN_DRAIN_BUDGET_MS;
     startup.abort();
     console.log(`[server] Received ${reason} — starting graceful shutdown…`);
     closing = (async () => {
@@ -97,24 +141,79 @@ export function createServerLifecycle() {
           return false;
         },
       );
+      let httpResult: HttpDrainOutcome = "closed";
       if (server) {
         // /ready has already flipped to 503, allowing the proxy to stop routing.
-        await new Promise((resolve) => setTimeout(resolve, 5000));
-        // close() also waits on idle keep-alive sockets; release them now so only
-        // in-flight requests hold the drain.
-        server.closeIdleConnections?.();
-        await new Promise<void>((resolve) => {
-          const timeout = setTimeout(resolve, 10_000);
-          server?.close((error) => {
-            clearTimeout(timeout);
-            if (error) console.error("[server] Error closing HTTP server:", error.message);
-            resolve();
-          });
-        });
+        await new Promise((resolve) => setTimeout(resolve, PROXY_DRAIN_DELAY_MS));
+        const httpDeadline = Math.min(drainDeadline, performance.now() + HTTP_DRAIN_TIMEOUT_MS);
+        httpResult = await drainHttpServer(server);
+        if (httpResult === "closed") {
+          // A client can disconnect mid-request so server.close() resolves while
+          // the async handler (e.g. signup or password reset) is still awaiting DB
+          // work and has not yet scheduled post-HTTP tasks. Wait for every tracked
+          // handler promise within the same HTTP drain budget before running
+          // post-HTTP drains.
+          let handlersSettled = true;
+          while (activeRequests.size > 0) {
+            const remaining = Math.max(0, httpDeadline - performance.now());
+            if (remaining <= 0) {
+              handlersSettled = false;
+              break;
+            }
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const done = await Promise.race([
+              Promise.allSettled([...activeRequests]).then(() => true),
+              new Promise<false>((resolve) => {
+                timer = setTimeout(() => resolve(false), remaining);
+              }),
+            ]).finally(() => clearTimeout(timer));
+            if (!done) {
+              handlersSettled = false;
+              break;
+            }
+          }
+          if (!handlersSettled) {
+            console.error(
+              `[server] Active HTTP handlers did not settle within ${HTTP_DRAIN_TIMEOUT_MS}ms (${activeRequests.size} remaining)`,
+            );
+            httpResult = "timed-out";
+          }
+        }
       }
       await withTimeout(hooksDone, 5000, "shutdown hooks").catch(() => {
         console.error("[server] Shutdown hooks did not finish in time.");
       });
+      if (httpResult !== "closed") {
+        console.error(`[server] HTTP drain ${httpResult}; skipping shared dependency teardown.`);
+        clearTimeout(watchdog);
+        process.exit(1);
+        return;
+      }
+      // Background tasks scheduled by HTTP handlers (e.g. off-path auth emails)
+      // drain after the last HTTP request finishes and before disconnecting
+      // Prisma, bounded by the remaining shutdown budget.
+      if (postHttpDrains.length > 0) {
+        const postHttpBudgetMs = Math.round(
+          Math.min(POST_HTTP_DRAIN_MAX_MS, Math.max(0, drainDeadline - performance.now())),
+        );
+        if (postHttpBudgetMs === 0) {
+          console.warn("[server] Post-HTTP drain skipped: shutdown budget exhausted");
+        } else {
+          await withTimeout(
+            Promise.all(
+              postHttpDrains.map((drain) =>
+                drain(postHttpBudgetMs).catch((error: unknown) => {
+                  console.error("[server] Post-HTTP drain failed:", error);
+                }),
+              ),
+            ),
+            postHttpBudgetMs,
+            "Post-HTTP drain",
+          ).catch((error: unknown) => {
+            console.error("[server] Post-HTTP drain timed out:", error);
+          });
+        }
+      }
       if (!(await jobResult)) {
         // An aborted job may still hold the shared client; never disconnect
         // under it. Its row stays `running` and is recovered on the next boot.
@@ -143,6 +242,23 @@ export function createServerLifecycle() {
     process.exit(1);
   });
   return {
+    addPostHttpDrain(drain: (budgetMs: number) => Promise<void>) {
+      if (startup.signal.aborted) throw new Error("Server startup cancelled.");
+      postHttpDrains.push(drain);
+    },
+    trackRequest<T>(run: () => T | Promise<T>): T | Promise<T> {
+      const result = run();
+      if (!(result instanceof Promise)) return result;
+      const settled = result.then(
+        () => undefined,
+        () => undefined,
+      );
+      activeRequests.add(settled);
+      void settled.finally(() => {
+        activeRequests.delete(settled);
+      });
+      return result;
+    },
     isShuttingDown: () => startup.signal.aborted,
     /** Run `hook` when shutdown begins (before the HTTP drain), at most 5 s. */
     onShutdown(hook: () => Promise<void> | void) {

@@ -25,6 +25,7 @@ import {
   snapshotOauthRevokeCandidates,
   snapshotOauthTokenRequest,
 } from "./archive-undo-snapshot.js";
+import { classifyAuthEmailError, createAuthEmailDispatcher } from "./auth-email-delivery.js";
 import { announceIfUserBanned, announceUserSessionsRevoked } from "./ban.js";
 import { bannedSessionGuard } from "./banned-session-guard.js";
 import { revokeBootstrapToken } from "./bootstrap-token.js";
@@ -98,70 +99,114 @@ const USER_INPUT_ERROR_PATTERN =
 
 type SendResetPassword = NonNullable<BetterAuthOptions["emailAndPassword"]>["sendResetPassword"];
 
-const sendResetPassword: SendResetPassword = async ({ user, url, token }) => {
-  // Same locale-resolution dance as sendVerificationEmail: Better-Auth's
-  // callback `user` is typed against the base user shape, so `locale`
-  // (an additionalField) isn't on it. Fetch the row via Prisma so the
-  // reset email routes through the recipient's preferred locale (the
-  // renderer falls back to en-US for any unsupported / missing value).
-  //
-  // `url` already points at Better-Auth's /api/auth/reset-password/:token
-  // endpoint, which validates the token and redirects to the `redirectTo`
-  // passed by the client (the web /$lang/reset-password page) with
-  // `?token=` appended (or `?error=INVALID_TOKEN` on a bad token).
-  const row = await prisma.user.findUnique({
-    where: { id: user.id },
-    select: { locale: true },
-  });
-  const { subject, html } = renderResetPassword({
-    url,
-    locale: row?.locale ?? "en-US",
+const LOCALE_LOOKUP_TIMEOUT_MS = 5_000;
+
+async function resolveUserLocaleBounded(
+  userId: string,
+  locale: string | null | undefined,
+): Promise<string> {
+  if (typeof locale === "string" && locale.length > 0) return locale;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const row = await Promise.race([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { locale: true },
+    }),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const err = new Error("Auth email locale lookup timed out");
+        err.name = "LocaleLookupTimeoutError";
+        reject(err);
+      }, LOCALE_LOOKUP_TIMEOUT_MS);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  return row?.locale ?? "en-US";
+}
+
+const authEmailDelivery = createAuthEmailDispatcher(async (payload) => {
+  if (!isEmailConfigured()) return;
+  const resolvedLocale = await resolveUserLocaleBounded(payload.userId, payload.locale);
+  if (payload.kind === "reset-password") {
+    // `url` already points at Better-Auth's /api/auth/reset-password/:token
+    // endpoint, which validates the token and redirects to the `redirectTo`
+    // passed by the client (the web /$lang/reset-password page) with
+    // `?token=` appended (or `?error=INVALID_TOKEN` on a bad token).
+    const { subject, html } = renderResetPassword({
+      url: payload.url,
+      locale: resolvedLocale,
+    });
+    // Server-side retries happen inside sendEmail (up to 3 attempts within
+    // SEND_DEADLINE_MS); failures are caught and logged by the dispatcher,
+    // never surfaced to the requester.
+    await sendEmail({
+      to: payload.email,
+      subject,
+      html,
+    });
+    // The link went to the mailbox: spending it verifies the address, and it
+    // stays spendable once the account is active. Recorded only after SMTP
+    // accepted the mail.
+    try {
+      await recordResetLinkMailed({
+        token: payload.token,
+        userId: payload.userId,
+        email: payload.email,
+      });
+    } catch (error) {
+      console.error(
+        `[auth] recording a mailed reset link failed (${classifyAuthEmailError(error)})`,
+      );
+    }
+    return;
+  }
+
+  const { subject, html } = renderVerifyEmail({
+    // `url` points at Better-Auth's /api/auth/verify-email endpoint, which
+    // validates the token and then redirects to the `callbackURL` query
+    // param — defaulting to `/` if nobody sets one. Rewrite it here (rather
+    // than at each call site) so every verification email, whatever
+    // triggered it, lands on the web /$lang/verify-email page with either a
+    // confirmation or Better-Auth's `?error=` code.
+    // CORS_ORIGIN is the web app's origin when it is served from a
+    // different host than this API. Passing it makes the callback absolute
+    // so the emailed link lands on the app, not on the API hostname.
+    url: withVerificationCallback(payload.url, resolvedLocale, env.CORS_ORIGIN),
+    locale: resolvedLocale,
   });
   await sendEmail({
-    to: user.email,
+    to: payload.email,
     subject,
     html,
   });
-  // The link went to the mailbox: spending it verifies the address, and it
-  // stays spendable once the account is active.
-  try {
-    await recordResetLinkMailed({ token, userId: user.id, email: user.email });
-  } catch (error) {
-    console.error(
-      "[auth] recording a mailed reset link failed:",
-      error instanceof Error ? error.name : typeof error,
-    );
-  }
+});
+
+export const drainAuthEmailDeliveries = authEmailDelivery.drain;
+export const pendingAuthEmailDeliveries = authEmailDelivery.inFlightCount;
+
+const sendResetPassword: SendResetPassword = async ({ user, url, token }) => {
+  // Deliver off the request path so password-reset requests for existing and
+  // unknown accounts return the same status, body, and timing without waiting
+  // on locale lookup or SMTP.
+  authEmailDelivery.schedule({
+    kind: "reset-password",
+    userId: user.id,
+    email: user.email,
+    url,
+    token,
+    locale: "locale" in user && typeof user.locale === "string" ? user.locale : undefined,
+  });
 };
 
 const emailVerification: BetterAuthOptions["emailVerification"] = {
   sendVerificationEmail: async ({ user, url }) => {
-    // Better-Auth's `additionalFields` are present at runtime but the
-    // sendVerificationEmail callback's `user` is typed against the base
-    // user shape — `locale` isn't on it. Fetch the row via Prisma so the
-    // recipient's preferred locale routes through to the renderer (which
-    // falls back to en-US for any unsupported / missing value).
-    const row = await prisma.user.findUnique({
-      where: { id: user.id },
-      select: { locale: true },
-    });
-    const { subject, html } = renderVerifyEmail({
-      // `url` points at Better-Auth's /api/auth/verify-email endpoint, which
-      // validates the token and then redirects to the `callbackURL` query
-      // param — defaulting to `/` if nobody sets one. Rewrite it here (rather
-      // than at each call site) so every verification email, whatever
-      // triggered it, lands on the web /$lang/verify-email page with either a
-      // confirmation or Better-Auth's `?error=` code.
-      // CORS_ORIGIN is the web app's origin when it is served from a
-      // different host than this API. Passing it makes the callback absolute
-      // so the emailed link lands on the app, not on the API hostname.
-      url: withVerificationCallback(url, row?.locale, env.CORS_ORIGIN),
-      locale: row?.locale ?? "en-US",
-    });
-    await sendEmail({
-      to: user.email,
-      subject,
-      html,
+    // Deliver off the request path so free-address sign-ups and verification
+    // resends never expose SMTP latency as an account-existence timing signal.
+    authEmailDelivery.schedule({
+      kind: "verification",
+      userId: user.id,
+      email: user.email,
+      url,
+      locale: "locale" in user && typeof user.locale === "string" ? user.locale : undefined,
     });
   },
   sendOnSignUp: true,

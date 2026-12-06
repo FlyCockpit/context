@@ -36,17 +36,24 @@ vi.mock("@cockpit-context/env/server", () => ({
 vi.mock("@cockpit-context/mailer", () => ({
   isEmailConfigured: () => true,
   queueEmail: vi.fn(),
-  renderResetPassword: vi.fn(),
+  renderResetPassword: vi.fn(({ url, locale }: { url: string; locale: string }) => ({
+    subject: `Reset (${locale})`,
+    html: `<a href="${url}">reset</a>`,
+  })),
   renderTwoFactorOtp: vi.fn(),
-  renderVerifyEmail: vi.fn(),
+  renderVerifyEmail: vi.fn(({ url, locale }: { url: string; locale: string }) => ({
+    subject: `Verify (${locale})`,
+    html: `<a href="${url}">verify</a>`,
+  })),
   sendEmail: vi.fn(),
 }));
 
 const { default: prisma } = await import("@cockpit-context/db");
 const db = vi.mocked(prisma, { deep: true });
+const { sendEmail } = await import("@cockpit-context/mailer");
 const { oauthRevocationWrites } = await import("./oauth-revocation");
 const { prismaAdapter } = await import("better-auth/adapters/prisma");
-const { auth, passwordPepper } = await import("./index");
+const { auth, drainAuthEmailDeliveries, passwordPepper } = await import("./index");
 const { createCredentialSetupAdapter } = await import("./credential-setup-adapter");
 const { withPasswordWriteLock, isResetPasswordWrite } = await import("./password-write-lock");
 const { onUserBanned } = await import("./ban");
@@ -1826,5 +1833,342 @@ describe("__Host- auth cookies", () => {
       }),
     );
     expect(await httpSession.json()).toMatchObject({ user: { email: "http-dev@example.test" } });
+  });
+});
+
+describe("off-path password reset and verification email delivery", () => {
+  it("completes /request-password-reset without awaiting blocked locale lookup or SMTP, matching unknown accounts", async () => {
+    vi.mocked(sendEmail).mockReset();
+    let releaseLookup!: (value: { locale: string }) => void;
+    let lookupStarted!: () => void;
+    const lookupStartedPromise = new Promise<void>((resolve) => {
+      lookupStarted = resolve;
+    });
+    const lookupBlocked = new Promise<{ locale: string }>((resolve) => {
+      releaseLookup = resolve;
+    });
+    db.user.findUnique.mockImplementation((async () => {
+      lookupStarted();
+      return await lookupBlocked;
+    }) as never);
+
+    let releaseSmtp!: () => void;
+    let smtpStarted!: () => void;
+    const smtpStartedPromise = new Promise<void>((resolve) => {
+      smtpStarted = resolve;
+    });
+    const smtpBlocked = new Promise<void>((resolve) => {
+      releaseSmtp = resolve;
+    });
+    vi.mocked(sendEmail).mockImplementationOnce(async () => {
+      smtpStarted();
+      await smtpBlocked;
+    });
+
+    const memory: Record<string, Record<string, unknown>[]> = {
+      user: [],
+      account: [],
+      session: [],
+      verification: [],
+    };
+    const instance = betterAuth({
+      baseURL: "https://context.example.test",
+      secret: "disposable-unit-test-secret-with-no-external-use",
+      database: memoryAdapter(memory),
+      logger: { disabled: true },
+      rateLimit: { enabled: false },
+      emailAndPassword: {
+        enabled: true,
+        sendResetPassword: auth.options.emailAndPassword?.sendResetPassword,
+      },
+    });
+
+    try {
+      const signedUp = await instance.handler(
+        new Request("https://context.example.test/api/auth/sign-up/email", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://context.example.test",
+          },
+          body: JSON.stringify({
+            name: "Existing",
+            email: "existing-reset@example.test",
+            password: "test-password-12345",
+          }),
+        }),
+      );
+      expect(signedUp.status).toBe(200);
+      const user = memory.user?.find((row) => row.email === "existing-reset@example.test");
+      expect(user).toBeDefined();
+
+      // Prepare mocked Prisma verification lookup/create for recordResetLinkMailed.
+      db.verification.findFirst.mockResolvedValue({
+        id: "v-link",
+        identifier: "reset-password:any",
+        value: String(user!.id),
+        expiresAt: new Date(Date.now() + 3600_000),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      db.verification.create.mockResolvedValue({ id: "v-mailed" } as never);
+
+      const postReset = (email: string) =>
+        instance.handler(
+          new Request("https://context.example.test/api/auth/request-password-reset", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              origin: "https://context.example.test",
+            },
+            body: JSON.stringify({ email, redirectTo: "/en-US/reset-password" }),
+          }),
+        );
+
+      const unknownRes = await postReset("unknown-reset@example.test");
+      const existingRes = await postReset("existing-reset@example.test");
+
+      // Both return identical 200 status and body while locale lookup and SMTP are blocked.
+      expect(existingRes.status).toBe(200);
+      expect(unknownRes.status).toBe(200);
+      expect(await existingRes.text()).toBe(await unknownRes.text());
+      expect(sendEmail).not.toHaveBeenCalled();
+
+      // Background task starts in a macrotask turn and blocks on locale lookup.
+      await lookupStartedPromise;
+      expect(sendEmail).not.toHaveBeenCalled();
+      expect(db.verification.create).not.toHaveBeenCalled();
+
+      // Unblock locale lookup -> background task advances to SMTP.
+      releaseLookup({ locale: "es-MX" });
+      await smtpStartedPromise;
+      expect(sendEmail).toHaveBeenCalledOnce();
+      expect(sendEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: "existing-reset@example.test",
+          subject: "Reset (es-MX)",
+        }),
+      );
+      // Mailed proof is not written until SMTP accepts delivery.
+      expect(db.verification.create).not.toHaveBeenCalled();
+
+      // Unblock SMTP -> recordResetLinkMailed writes the mailed proof and drains cleanly.
+      releaseSmtp();
+      await expect(drainAuthEmailDeliveries(1_000)).resolves.toBe(true);
+      expect(db.verification.create).toHaveBeenCalledOnce();
+      expect(db.verification.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            identifier: expect.stringMatching(/^reset-password-mailed:/),
+          }),
+        }),
+      );
+    } finally {
+      releaseLookup({ locale: "en-US" });
+      releaseSmtp();
+      await drainAuthEmailDeliveries(1_000);
+      vi.mocked(sendEmail).mockReset();
+    }
+  });
+
+  it("logs sanitized server-side errors when background reset SMTP fails without surfacing or marking mailed", async () => {
+    vi.mocked(sendEmail).mockReset();
+    const secretEmail = "fail-reset@example.test";
+    const secretToken = "tok-secret-reset-999";
+    vi.mocked(sendEmail).mockRejectedValueOnce(
+      new Error(`SMTP refused ${secretEmail} token=${secretToken}`),
+    );
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const sendReset = auth.options.emailAndPassword?.sendResetPassword;
+      expect(sendReset).toBeTypeOf("function");
+      await expect(
+        sendReset?.({
+          user: {
+            id: "u-fail",
+            email: secretEmail,
+            name: "Fail",
+            emailVerified: true,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            locale: "en-US",
+          } as never,
+          url: `https://context.example.test/api/auth/reset-password/${secretToken}`,
+          token: secretToken,
+        }),
+      ).resolves.toBeUndefined();
+
+      await expect(drainAuthEmailDeliveries(1_000)).resolves.toBe(true);
+      expect(db.verification.create).not.toHaveBeenCalled();
+      expect(errorLog).toHaveBeenCalledOnce();
+      const logged = errorLog.mock.calls.flat().join(" ");
+      expect(logged).toContain("password reset email delivery failed (Error)");
+      expect(logged).not.toContain(secretEmail);
+      expect(logged).not.toContain(secretToken);
+    } finally {
+      errorLog.mockRestore();
+      vi.mocked(sendEmail).mockReset();
+    }
+  });
+
+  it("completes /sign-up/email and /send-verification-email without awaiting blocked locale lookup or SMTP", async () => {
+    vi.mocked(sendEmail).mockReset();
+    let releaseLookup!: (value: { locale: string }) => void;
+    let lookupStarted!: () => void;
+    const lookupStartedPromise = new Promise<void>((resolve) => {
+      lookupStarted = resolve;
+    });
+    const lookupBlocked = new Promise<{ locale: string }>((resolve) => {
+      releaseLookup = resolve;
+    });
+    db.user.findUnique.mockImplementation((async () => {
+      lookupStarted();
+      return await lookupBlocked;
+    }) as never);
+
+    let cleanedUp = false;
+    const smtpReleases: Array<() => void> = [];
+    const smtpStarted: Array<() => void> = [];
+    const firstSmtpStarted = new Promise<void>((resolve) => {
+      smtpStarted.push(resolve);
+    });
+    const secondSmtpStarted = new Promise<void>((resolve) => {
+      smtpStarted.push(resolve);
+    });
+    vi.mocked(sendEmail).mockImplementation(async () => {
+      if (cleanedUp) return;
+      const idx = smtpReleases.length;
+      const blocked = new Promise<void>((resolve) => {
+        smtpReleases.push(resolve);
+      });
+      smtpStarted[idx]?.();
+      await blocked;
+    });
+
+    const memory: Record<string, Record<string, unknown>[]> = {
+      user: [],
+      account: [],
+      session: [],
+      verification: [],
+    };
+    const instance = betterAuth({
+      baseURL: "https://context.example.test",
+      secret: "disposable-unit-test-secret-with-no-external-use",
+      database: memoryAdapter(memory),
+      logger: { disabled: true },
+      rateLimit: { enabled: false },
+      user: auth.options.user,
+      emailAndPassword: { enabled: true, requireEmailVerification: true },
+      emailVerification: auth.options.emailVerification,
+    });
+
+    try {
+      const signUpRes = await instance.handler(
+        new Request("https://context.example.test/api/auth/sign-up/email", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://context.example.test",
+          },
+          body: JSON.stringify({
+            name: "Off Path",
+            email: "offpath-verify@example.test",
+            password: "test-password-12345",
+          }),
+        }),
+      );
+      expect(signUpRes.status).toBe(200);
+      await firstSmtpStarted;
+      expect(sendEmail).toHaveBeenCalledTimes(1);
+
+      const created = memory.user?.find((row) => row.email === "offpath-verify@example.test");
+      expect(created).toBeDefined();
+      delete created?.locale;
+
+      const unknownResend = await instance.handler(
+        new Request("https://context.example.test/api/auth/send-verification-email", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://context.example.test",
+          },
+          body: JSON.stringify({ email: "unknown-verify@example.test" }),
+        }),
+      );
+      const existingResend = await instance.handler(
+        new Request("https://context.example.test/api/auth/send-verification-email", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://context.example.test",
+          },
+          body: JSON.stringify({ email: "offpath-verify@example.test" }),
+        }),
+      );
+      expect(existingResend.status).toBe(200);
+      expect(unknownResend.status).toBe(200);
+      expect(await existingResend.text()).toBe(await unknownResend.text());
+
+      await lookupStartedPromise;
+      expect(sendEmail).toHaveBeenCalledTimes(1);
+
+      releaseLookup({ locale: "es-MX" });
+      await secondSmtpStarted;
+      expect(sendEmail).toHaveBeenCalledTimes(2);
+      expect(sendEmail).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          to: "offpath-verify@example.test",
+          subject: "Verify (es-MX)",
+        }),
+      );
+
+      for (const release of smtpReleases) release();
+      await expect(drainAuthEmailDeliveries(1_000)).resolves.toBe(true);
+    } finally {
+      cleanedUp = true;
+      for (const release of smtpReleases) release();
+      releaseLookup({ locale: "en-US" });
+      await drainAuthEmailDeliveries(1_000);
+      vi.mocked(sendEmail).mockReset();
+    }
+  }, 15_000);
+
+  it("logs sanitized server-side errors when background verification SMTP fails without surfacing", async () => {
+    vi.mocked(sendEmail).mockReset();
+    const secretEmail = "fail-verify@example.test";
+    const secretToken = "eyJ-secret-verify-token";
+    vi.mocked(sendEmail).mockRejectedValueOnce(
+      new Error(`SMTP refused ${secretEmail} with ${secretToken}`),
+    );
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const sendVerify = auth.options.emailVerification?.sendVerificationEmail;
+      expect(sendVerify).toBeTypeOf("function");
+      await expect(
+        sendVerify?.({
+          user: {
+            id: "u-vfail",
+            email: secretEmail,
+            name: "Fail",
+            emailVerified: false,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            locale: "en-US",
+          } as never,
+          url: `https://context.example.test/api/auth/verify-email?token=${secretToken}`,
+          token: secretToken,
+        }),
+      ).resolves.toBeUndefined();
+
+      await expect(drainAuthEmailDeliveries(1_000)).resolves.toBe(true);
+      expect(errorLog).toHaveBeenCalledOnce();
+      const logged = errorLog.mock.calls.flat().join(" ");
+      expect(logged).toContain("verification email delivery failed (Error)");
+      expect(logged).not.toContain(secretEmail);
+      expect(logged).not.toContain(secretToken);
+    } finally {
+      errorLog.mockRestore();
+      vi.mocked(sendEmail).mockReset();
+    }
   });
 });
