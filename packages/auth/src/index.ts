@@ -319,7 +319,7 @@ export const auth = betterAuth({
           if (!live || live.session.expiresAt <= new Date()) {
             ctx.context.session = null;
             deleteSessionCookie(ctx);
-            // Before-hook errors bypass dispatch's normal header merge in 1.7.18.
+            // Before-hook errors bypass dispatch's normal header merge in 1.7.29.
             throw new APIError(
               "UNAUTHORIZED",
               { message: "Unauthorized", code: "UNAUTHORIZED" },
@@ -363,7 +363,7 @@ export const auth = betterAuth({
       }
 
       if (ctx.path === "/reset-password") {
-        // Mirror 1.7.18's body/query token fallback and expiry comparison.
+        // Mirror 1.7.29's body/query token fallback and expiry comparison.
         const token = resetTokenOf(ctx);
         if (token) {
           try {

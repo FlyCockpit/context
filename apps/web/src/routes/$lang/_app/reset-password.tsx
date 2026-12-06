@@ -128,7 +128,7 @@ function ResetPasswordForm({
           toast.error(friendly(result.error));
           return;
         }
-        // 1.7.18 uses INVALID_TOKEN for both invalid and expired reset links.
+        // 1.7.29 uses INVALID_TOKEN for both invalid and expired reset links.
         // A retryable pre-sweep 503 leaves the password and token unchanged.
         if (result.error.code === "INVALID_TOKEN") {
           onTokenRejected();

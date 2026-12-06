@@ -38,9 +38,34 @@ export function createCredentialSetupAdapter(
   database: typeof prisma = prisma,
 ) {
   return (options: BetterAuthOptions): Adapter => {
+    const admittedResets = new WeakMap<Prisma.TransactionClient, Map<string, string>>();
     const make = (client: typeof prisma | Prisma.TransactionClient) =>
       prismaAdapter(client, { provider: "postgresql" })(options);
     const bind = (inner: Adapter, tx?: Prisma.TransactionClient): Adapter => {
+      const admitResetRow = async (row: { identifier: string; value: string }) => {
+        if (!row.identifier.startsWith(RESET_PASSWORD_IDENTIFIER_PREFIX)) return;
+        if (!tx || !isResetPasswordWrite())
+          throw new Error("Reset consumption requires its password transaction");
+        assertPasswordWriteLocked();
+        const token = row.identifier.slice(RESET_PASSWORD_IDENTIFIER_PREFIX.length);
+        let admitted = admittedResets.get(tx);
+        const existingOwner = admitted?.get(token);
+        if (existingOwner !== undefined) {
+          if (existingOwner !== row.value) {
+            throw APIError.from("BAD_REQUEST", BASE_ERROR_CODES.INVALID_TOKEN);
+          }
+          return;
+        }
+        await lockUserCredentials(tx, row.value);
+        if (!(await admitResetSpend(tx, token, { emailConfigured }))) {
+          throw APIError.from("BAD_REQUEST", BASE_ERROR_CODES.INVALID_TOKEN);
+        }
+        if (!admitted) {
+          admitted = new Map<string, string>();
+          admittedResets.set(tx, admitted);
+        }
+        admitted.set(token, row.value);
+      };
       const verificationWrite = async <T>(
         args: Parameters<Adapter["update"]>[0],
         write: (adapter: Adapter) => Promise<T>,
@@ -100,24 +125,39 @@ export function createCredentialSetupAdapter(
             }),
           );
         },
+        deleteMany: async (args) => {
+          if (args.model.toLowerCase() === "verification" && tx && isResetPasswordWrite()) {
+            const hasOr = args.where.some((clause) => clause.connector === "OR");
+            const idClause = hasOr
+              ? undefined
+              : args.where.find(
+                  (clause) =>
+                    clause.field === "identifier" &&
+                    (!clause.operator || clause.operator === "eq") &&
+                    clause.mode !== "insensitive" &&
+                    typeof clause.value === "string" &&
+                    clause.value.startsWith(RESET_PASSWORD_IDENTIFIER_PREFIX),
+                );
+            if (idClause && typeof idClause.value === "string") {
+              // Better Auth 1.7.29's consumeVerificationValue runs deleteMany to
+              // clear older duplicate rows before consumeOne. Admit the reset
+              // spend (and acquire the user credential/setup locks) before any
+              // write in tx.
+              const [row] = await inner.findMany<{ identifier: string; value: string }>({
+                model: "verification",
+                where: [{ field: "identifier", value: idClause.value }],
+                sortBy: { field: "createdAt", direction: "desc" },
+                limit: 1,
+              });
+              if (row) await admitResetRow(row);
+            }
+          }
+          return inner.deleteMany(args);
+        },
         consumeOne: async (args) => {
           if (args.model.toLowerCase() !== "verification") return inner.consumeOne(args);
           const row = await inner.findOne<{ identifier: string; value: string }>({ ...args });
-          if (row?.identifier.startsWith(RESET_PASSWORD_IDENTIFIER_PREFIX)) {
-            if (!tx || !isResetPasswordWrite())
-              throw new Error("Reset consumption requires its password transaction");
-            assertPasswordWriteLocked();
-            await lockUserCredentials(tx, row.value);
-            if (
-              !(await admitResetSpend(
-                tx,
-                row.identifier.slice(RESET_PASSWORD_IDENTIFIER_PREFIX.length),
-                { emailConfigured },
-              ))
-            ) {
-              throw APIError.from("BAD_REQUEST", BASE_ERROR_CODES.INVALID_TOKEN);
-            }
-          }
+          if (row) await admitResetRow(row);
           return inner.consumeOne(args);
         },
         update: async <T>(args: Parameters<Adapter["update"]>[0]): Promise<T | null> => {

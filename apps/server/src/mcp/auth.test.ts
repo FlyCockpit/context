@@ -1,6 +1,7 @@
 vi.mock("@cockpit-context/env/shared", () => ({ env: { DATABASE_POOL_MAX: 10 } }));
 
 import { createSign, generateKeyPairSync } from "node:crypto";
+import { betterAuth } from "better-auth";
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -44,10 +45,11 @@ const identity: McpIdentity = {
   autoApprove: false,
 };
 
-const authInstance = {
-  options: {},
-  $context: Promise.resolve({ baseURL: ISSUER, internalAdapter: {} }),
-} as unknown as Parameters<typeof createMcpRequestHandler>[0]["authInstance"];
+const authInstance = betterAuth({
+  baseURL: ORIGIN,
+  secret: "mcp-auth-test-secret-at-least-thirty-two-characters",
+  logger: { disabled: true },
+}) as unknown as Parameters<typeof createMcpRequestHandler>[0]["authInstance"];
 
 function setup(overrides: Partial<Parameters<typeof createMcpRequestHandler>[0]> = {}): {
   app: Hono;

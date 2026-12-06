@@ -109,17 +109,17 @@ Password writes serialize under `password-write:<userId>` for the whole POST `/a
 
 Lock order: **password-write → user credential/revocation → set-password-link**. `oauth-revocation.ts` is the existing credential lock; MCP token creation/regeneration, consent/grant creation and revocation all share it, with a live-session recheck for session-authorized mints. OAuth refresh reuses an existing grant under this lock; reset tombstones that generation permanently. Even a refresh that has passed its claims check before reset and finishes serializing afterward cannot use its signed token at MCP or refresh that generation again, because both paths re-read the tombstone. The one DB setup lock is `lockCredentialSetup` in `password-reset-links.ts`; minting and completed-reset link cleanup use it. The existing process-local password-link delivery gate refuses duplicate sends but holds no DB connection and is never acquired by reset. No later DB lock waits for an earlier one. `lock-slots.ts` accounts for all pooled advisory-lock holders, including startup pepper conversion/recovery. Password writes reserve their own and one nested slot together, leaving a connection free for Better Auth's work: `DATABASE_POOL_MAX` must be at least 3. No migration is required. SMTP is outside setup transactions; global adapter transactions remain off because sign-up's locale query uses global Prisma and mail delivery can take 40 seconds, beyond Prisma's default 5-second transaction timeout. Only reset requests use the selective adapter transaction; request-aware transaction metadata persists after a lock lapse so rolled-back writes cannot run queued account after-hooks. Verification updates accept only exact scalar, case-sensitive user ID or immutable email selectors and serialize password-write, the existing two-key credential lock, then the single setup lock on one client. The reserved nested slot is used for reset; activation uses one transaction, without an inner credential transaction or an additional lock namespace.
 
-Reachable Better Auth 1.7.18 session creation (enabled plugins: admin, twoFactor, optional genericOAuth, JWT, MCP/OAuth provider, CIMD and app guards):
+Reachable Better Auth 1.7.29 session creation (enabled plugins: admin, twoFactor, optional genericOAuth, JWT, MCP/OAuth provider, CIMD and app guards):
 
 | Pinned source in `better-auth/dist/` | Endpoint and proof |
 |---|---|
-| `api/routes/sign-in.mjs:352` | `/sign-in/email`: password fingerprint fence |
-| `api/routes/sign-up.mjs:255` | `/sign-up/email`: only without SMTP, new credential fingerprint recorded by the account before-hook and checked before/after insert |
+| `api/routes/sign-in.mjs:355` | `/sign-in/email`: password fingerprint fence |
+| `api/routes/sign-up.mjs:266` | `/sign-up/email`: only without SMTP, new credential fingerprint recorded by the account before-hook and checked before/after insert |
 | `api/routes/update-user.mjs:177` | `/change-password`: password-write lock and its live-parent recheck; Better Auth deletes that parent before rotating |
 | `plugins/two-factor/verify-two-factor.mjs:33` | `/two-factor/verify-totp`, `verify-otp`, `verify-backup-code`: challenge fingerprint, or live parent for enrolment |
-| `plugins/two-factor/index.mjs:174,198,283`, `totp/index.mjs:175`, `otp/index.mjs:196` | enable/disable, TOTP and OTP enrolment: live parent |
-| `plugins/admin/routes.mjs:605` | impersonate-user: unreachable with this app's role permissions; would still require a live parent |
-| `oauth2/link-account.mjs:358` | `/callback/*`, `/sign-in/social`: IdP proof; genericOAuth installs core providers |
+| `plugins/two-factor/session.mjs:4` | enable/disable, TOTP and OTP enrolment (`replaceSession`): live parent |
+| `plugins/admin/routes.mjs:607` | impersonate-user: unreachable with this app's role permissions; would still require a live parent |
+| `oauth2/link-account.mjs:373` | `/callback/*`, `/sign-in/social`: IdP proof; genericOAuth installs core providers |
 | `api/routes/email-verification.mjs:292` | auto-sign-in-after-verification is disabled; unexpected mint refused |
 
 The enabled JWT/MCP/OAuth-provider/CIMD plugins contain no browser `createSession` calls. No device-authorization, API-key, magic-link or other session-minting plugin is enabled. The path list must be audited again when plugins or Better Auth change.

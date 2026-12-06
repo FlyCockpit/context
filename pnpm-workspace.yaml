@@ -101,10 +101,10 @@ catalog:
   "@orpc/zod": ^1.16.2
   # Exact pins: the 1.7.x family must stay aligned so @better-auth/core and
   # plugin types resolve to a single copy. Bump the whole family together.
-  better-auth: 1.7.18
-  "@better-auth/oauth-provider": 1.7.18
-  "@better-auth/mcp": 1.7.18
-  "@better-auth/cimd": 1.7.18
+  better-auth: 1.7.29
+  "@better-auth/oauth-provider": 1.7.29
+  "@better-auth/mcp": 1.7.29
+  "@better-auth/cimd": 1.7.29
   # MCP SDK v2 (server transport), matching ws-model-proxy. Exact pin: the
   # handler/auth-adapter API surface is versioned with the protocol.
   "@modelcontextprotocol/server": 2.4.0

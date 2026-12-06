@@ -10,6 +10,8 @@ const fixture = vi.hoisted(() => {
   type Row = Record<string, unknown>;
   const tables: Record<string, Row[]> = {};
   const events: string[] = [];
+  const txEvents: Array<{ txId: number; event: string }> = [];
+  let nextTxId = 0;
   let connections = 0;
   const controls = { injectLateRows: false, failAfterCallback: false };
   let peak = 0;
@@ -128,11 +130,32 @@ const fixture = vi.hoisted(() => {
   };
   client.$transaction.mockImplementation(async (work: unknown) => {
     if (Array.isArray(work)) return Promise.all(work);
+    const txId = ++nextTxId;
+    const txClient = {
+      ...client,
+      __txId: txId,
+      $executeRaw: async (sql: TemplateStringsArray, key: string) => {
+        const joined = sql.join("?");
+        if (joined.includes("pg_advisory_xact_lock(1936028274")) {
+          txEvents.push({ txId, event: `lock:user-credentials:${key}` });
+        } else if (joined.includes("pg_advisory_xact_lock(hashtext")) {
+          txEvents.push({ txId, event: `lock:${key}` });
+        }
+        return client.$executeRaw(sql, key);
+      },
+      session: {
+        ...client.session,
+        deleteMany: async (args: { where: Row }) => {
+          txEvents.push({ txId, event: "deleteMany:session" });
+          return client.session.deleteMany(args);
+        },
+      },
+    };
     connections++;
     peak = Math.max(peak, connections);
     const snapshot = structuredClone(tables);
     try {
-      const result = await (work as (tx: typeof client) => Promise<unknown>)(client);
+      const result = await (work as (tx: typeof client) => Promise<unknown>)(txClient);
       if (
         controls.failAfterCallback &&
         snapshot.account?.some(
@@ -170,6 +193,7 @@ const fixture = vi.hoisted(() => {
     tables,
     client,
     events,
+    txEvents,
     match,
     controls,
     connections: () => connections,
@@ -213,7 +237,27 @@ vi.mock("@cockpit-context/mailer", () => ({
 vi.mock("./mcp-plugins", () => ({ resolveMcpPlugins: () => [] }));
 vi.mock("better-auth/adapters/prisma", async () => {
   const { memoryAdapter } = await import("better-auth/adapters/memory");
-  return { prismaAdapter: () => memoryAdapter(fixture.tables) };
+  return {
+    prismaAdapter: (dbClient?: { __txId?: number }) => {
+      const baseFactory = memoryAdapter(fixture.tables);
+      return (options: Parameters<typeof baseFactory>[0]) => {
+        const base = baseFactory(options);
+        const txId = dbClient?.__txId;
+        if (!txId) return base;
+        return {
+          ...base,
+          deleteMany: async (args: Parameters<typeof base.deleteMany>[0]) => {
+            fixture.txEvents.push({ txId, event: `deleteMany:${args.model.toLowerCase()}` });
+            return base.deleteMany(args);
+          },
+          consumeOne: async (args: Parameters<typeof base.consumeOne>[0]) => {
+            fixture.txEvents.push({ txId, event: `consumeOne:${args.model.toLowerCase()}` });
+            return base.consumeOne(args);
+          },
+        };
+      };
+    },
+  };
 });
 const { auth } = await import("./index");
 const { onUserBanned } = await import("./ban");
@@ -284,6 +328,7 @@ beforeEach(() => {
   fixture.setLockBarrier();
   fixture.setReadBarrier();
   fixture.events.length = 0;
+  fixture.txEvents.length = 0;
   fixture.controls.injectLateRows = false;
   fixture.controls.failAfterCallback = false;
   for (const key of Object.keys(fixture.tables)) delete fixture.tables[key];
@@ -820,3 +865,51 @@ it.each([false, true])(
     }
   },
 );
+
+it("admits and acquires locks strictly before duplicate cleanup and consumption in one spending transaction", async () => {
+  const older = new Date(Date.now() - 60_000);
+  const newer = new Date(Date.now() - 10_000);
+  await fixture.client.verification.create({
+    data: {
+      identifier: "reset-password:dup",
+      value: userId,
+      createdAt: older,
+      expiresAt: new Date(Date.now() - 1000),
+    },
+  });
+  await fixture.client.verification.create({
+    data: {
+      identifier: "reset-password:dup",
+      value: userId,
+      createdAt: newer,
+      expiresAt: new Date(Date.now() + 60_000),
+    },
+  });
+  await recordResetLinkMailed({ token: "dup", userId, email });
+  fixture.txEvents.length = 0;
+
+  expect((await reset("dup")).status).toBe(200);
+  expect(user().emailVerified).toBe(true);
+  expect(credential().password).toBe("hash:dup-password-12345");
+  expect(
+    fixture.tables.verification?.filter((row) => row.identifier === "reset-password:dup"),
+  ).toEqual([]);
+
+  const spendTxIds = new Set(
+    fixture.txEvents
+      .filter((entry) => entry.event === "consumeOne:verification")
+      .map((entry) => entry.txId),
+  );
+  expect(spendTxIds.size).toBe(1);
+  const [spendTxId] = [...spendTxIds];
+  const ops = fixture.txEvents
+    .filter((entry) => entry.txId === spendTxId)
+    .map((entry) => entry.event);
+  expect(ops.slice(0, 4)).toEqual([
+    `lock:user-credentials:${userId}`,
+    `lock:set-password-link:${userId}`,
+    "deleteMany:verification",
+    "consumeOne:verification",
+  ]);
+  expect(ops).toContain("deleteMany:session");
+});

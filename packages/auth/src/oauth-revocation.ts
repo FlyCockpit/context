@@ -112,7 +112,7 @@ export async function revokeUserCredentialsInTransaction(
   });
   for (const write of oauthRevocationWrites({ userId }, now, tx)) await write;
   await tx.verification.deleteMany({ where: { identifier: archiveUndoIdentifier(userId) } });
-  // Better Auth 1.7.18 two-factor: challenges and trusted devices store
+  // Better Auth 1.7.29 two-factor: challenges and trusted devices store
   // the user ID as value; OTP hashes and attempt counters instead refer
   // to the challenge identifier. Delete all of them in one statement so
   // the sibling lookup sees the challenges before they are removed.

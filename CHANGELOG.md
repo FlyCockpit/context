@@ -6,6 +6,7 @@ All notable changes are documented here using [Keep a Changelog](https://keepach
 
 ### Security
 
+- Upgraded the Better Auth family (`better-auth`, `@better-auth/oauth-provider`, `@better-auth/mcp`, `@better-auth/cimd`) from `1.7.18` to `1.7.29` (no schema migration), picking up upstream OAuth cross-client refresh-token revocation fixes and adapting `credential-setup-adapter` so password-reset locks and spend admission run before 1.7.29's duplicate-verification cleanup.
 - RSA SSH keys under 2048 bits are refused: importing one (saved or one-time), choosing one for a package, and confirming such a host key now fail with a clear, translated reason (`SSH_KEY_WEAK_RSA`, `HOST_KEY_WEAK_RSA`), and a host scan no longer offers them. Every git-over-SSH connection also sets `RequiredRSASize=2048` (OpenSSH's default is 1024). Keys stored by 1.0.0 are kept, never deleted, but no longer used: Access → SSH keys and Known hosts mark them "Too weak", clones that need them fail with a reason that says how to replace them (also in MCP errors), and the admin overview counts them. No database migration ([docs/mcp.md](./docs/mcp.md)).
 
 ## [1.0.0] - 2026-12-03
