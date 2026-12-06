@@ -95,5 +95,12 @@
     "on": "On",
     "off": "Off",
     "updating": "Updating…"
+  },
+  "toast": {
+    "error": "Error",
+    "success": "Success",
+    "warning": "Warning",
+    "info": "Info",
+    "message": "Notice"
   }
 }

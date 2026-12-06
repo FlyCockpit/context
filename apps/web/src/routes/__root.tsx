@@ -27,6 +27,7 @@ import ErrorState from "@/components/error-state";
 import { FileDropGuard } from "@/components/file-drop-guard";
 import { ThemeColorSync } from "@/components/theme-color-sync";
 import { ThemeProvider } from "@/components/theme-provider";
+import { UiLabelsBridge } from "@/components/ui-labels-bridge";
 import { useAppUpdate } from "@/hooks/use-app-update";
 import { useStaleBuildRecovery } from "@/hooks/use-stale-build-recovery";
 import { DEFAULT_LOCALE, localeFromPathname } from "@/i18n/config";
@@ -181,20 +182,22 @@ function RootComponent() {
           storageKey="cockpit-context-theme"
           nonce={cspNonce}
         >
-          <NuqsAdapter>
-            <MotionProvider>
-              <Outlet />
-            </MotionProvider>
-          </NuqsAdapter>
-          <ThemeColorSync />
-          {/* ClientOnly: toasts are client feedback. sileo's toast queue is
-              module-scoped, so on the SSR server a toast fired during one
-              request's render would persist in the process and leak into every
-              later user's SSR HTML. Never server-render the viewport. */}
-          <ClientOnly>
-            <FileDropGuard />
-            <Toaster />
-          </ClientOnly>
+          <UiLabelsBridge>
+            <NuqsAdapter>
+              <MotionProvider>
+                <Outlet />
+              </MotionProvider>
+            </NuqsAdapter>
+            <ThemeColorSync />
+            {/* ClientOnly: toasts are client feedback. sileo's toast queue is
+                module-scoped, so on the SSR server a toast fired during one
+                request's render would persist in the process and leak into every
+                later user's SSR HTML. Never server-render the viewport. */}
+            <ClientOnly>
+              <FileDropGuard />
+              <Toaster />
+            </ClientOnly>
+          </UiLabelsBridge>
         </ThemeProvider>
       </I18nReady>
     </I18nextProvider>

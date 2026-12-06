@@ -95,5 +95,12 @@
     "on": "Activado",
     "off": "Desactivado",
     "updating": "Actualizando…"
+  },
+  "toast": {
+    "error": "Error",
+    "success": "Listo",
+    "warning": "Advertencia",
+    "info": "Información",
+    "message": "Aviso"
   }
 }

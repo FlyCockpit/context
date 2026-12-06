@@ -10,6 +10,10 @@ All notable changes are documented here using [Keep a Changelog](https://keepach
 - Added `compose.release.yaml` for running the published `ghcr.io/flycockpit/context` release image consistently for both `app` and `backup` without building locally ([docs/deploy.md](./docs/deploy.md)).
 - Release workflow now publishes signed SLSA build-provenance attestations for the multi-arch container image index (`actions/attest-build-provenance`, pushed to GHCR), and `Dockerfile` now accepts optional `TURBO_TOKEN` via a BuildKit secret mount instead of `ARG`/`ENV`.
 
+### Fixed
+
+- Long, multi-line, and description-bearing toasts now wrap cleanly inside a popover card under a short localized status title (`en-US` and `es-MX` via `UiLabelsBridge`), fit narrow 320 px phone viewports without horizontal overflow or SVG clipping, lazy-load `sileo` via a bounded deferred queue (`sileo-toaster.tsx`), and announce once through always-mounted `sr-only` polite/assertive live regions while silencing `sileo`'s dynamic viewport (`aria-live="off"`).
+
 ### Security
 
 - Password-reset (`sendResetPassword`) and email-verification (`sendVerificationEmail`) emails now deliver asynchronously off the HTTP request path via a bounded in-process dispatcher (`packages/auth/src/auth-email-delivery.ts`, 64 in-flight cap, server-side retries inside `sendEmail`, sanitized error logging, and a bounded post-HTTP shutdown drain), so existing and unknown accounts get the same status and body without exposing locale-lookup or SMTP latency ([docs/access-matrix.md](./docs/access-matrix.md)).

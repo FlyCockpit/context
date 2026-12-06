@@ -181,6 +181,35 @@ test("a long toast title stays inside the pill and the action button text reache
     ).get("text-overflow"),
     "ellipsis",
   );
+  // Narrow phones shrink the toast width below 350px, and card toasts with a
+  // wrapped description paint the same popover surface and foreground tokens.
+  const viewport = ruleDeclarations(css, ":root [data-sileo-viewport]");
+  assert.equal(viewport.get("--sileo-width"), "min(350px, calc(100vw - 1.5rem))");
+  const card = ruleDeclarations(
+    css,
+    ":root [data-sileo-viewport] [data-sileo-toast]:has([data-sileo-content])",
+  );
+  assert.equal(card.get("background-color"), "var(--popover)");
+  assert.equal(card.get("color"), "var(--popover-foreground)");
+  // Short pills clip empty SVG margins and align cleanly on narrow phones in
+  // left, center, and right viewport positions.
+  assert.equal(
+    ruleDeclarations(
+      css,
+      ":root [data-sileo-viewport] [data-sileo-toast]:not(:has([data-sileo-content])) [data-sileo-canvas]",
+    ).get("overflow-x"),
+    "clip",
+  );
+  for (const edge of ["left", "center", "right"]) {
+    assert.equal(
+      ruleDeclarations(
+        css,
+        `:root\n  [data-sileo-viewport][data-position$="${edge}"]\n  [data-sileo-toast]:not(:has([data-sileo-content]))\n  [data-sileo-svg]`,
+      ).get("position"),
+      "relative",
+      `short pill SVG alignment for ${edge}`,
+    );
+  }
   // The action button ("Try again") writes --popover-foreground on an 8% (14%
   // on hover) tint of itself over the pill.
   const button = ruleDeclarations(
