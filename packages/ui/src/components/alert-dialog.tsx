@@ -62,7 +62,7 @@ function AlertDialogHeader({ className, ...props }: React.ComponentProps<"div">)
         // Sticky like DialogHeader: the title stays visible if the popup
         // scrolls. It carries the popup's top padding (a sticky box cannot
         // reach into its container's padding).
-        "sticky top-0 z-10 grid grid-rows-[auto_1fr] place-items-center gap-1.5 bg-background pt-4 text-center has-data-[slot=alert-dialog-media]:grid-rows-[auto_auto_1fr] has-data-[slot=alert-dialog-media]:gap-x-4 sm:group-data-[size=default]/alert-dialog-content:place-items-start sm:group-data-[size=default]/alert-dialog-content:text-left sm:group-data-[size=default]/alert-dialog-content:has-data-[slot=alert-dialog-media]:grid-rows-[auto_1fr]",
+        "sticky top-0 z-10 -mx-4 grid grid-rows-[auto_1fr] place-items-center gap-1.5 bg-background px-4 pt-4 text-center has-data-[slot=alert-dialog-media]:grid-rows-[auto_auto_1fr] has-data-[slot=alert-dialog-media]:gap-x-4 sm:group-data-[size=default]/alert-dialog-content:place-items-start sm:group-data-[size=default]/alert-dialog-content:text-left sm:group-data-[size=default]/alert-dialog-content:has-data-[slot=alert-dialog-media]:grid-rows-[auto_1fr]",
         className,
       )}
       {...props}
@@ -77,7 +77,7 @@ function AlertDialogFooter({ className, ...props }: React.ComponentProps<"div">)
       className={cn(
         // Sticky, like DialogFooter: if the popup ever scrolls (a long name
         // in the type-to-confirm copy on a short phone), the actions stay put.
-        "sticky bottom-0 z-10 -mt-2 flex flex-col-reverse gap-2 bg-background pt-2 pb-4 group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end",
+        "sticky bottom-0 z-10 -mx-4 -mt-2 flex flex-col-reverse gap-2 bg-background px-4 pt-2 pb-4 group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end",
         className,
       )}
       {...props}

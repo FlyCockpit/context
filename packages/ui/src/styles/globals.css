@@ -431,6 +431,9 @@
    specificity rules as above: unlayered, and at least one attribute more
    specific than the sileo rule each one overrides. */
 :root [data-sileo-viewport] {
+  /* Sit above open dialogs, alert dialogs and sheets (all z-50) so a toast
+     triggered while a modal is open is never hidden behind it. */
+  z-index: 60;
   /* State inks: every one reaches 4.5:1 on --popover in both themes
      (scripts/lib/theme-contrast.test.ts). They colour the badge icon; the title,
      description and action stay --popover-foreground. */

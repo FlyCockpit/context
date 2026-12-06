@@ -45,3 +45,24 @@ export function clearServerFieldError<TName extends string, TMeta extends { erro
     errorMap: { ...prev.errorMap, onSubmit: undefined },
   }));
 }
+
+/**
+ * After a submit refusal renders, move focus to the first invalid control
+ * (`[aria-invalid="true"]`) or, for a non-field refusal, to the focusable inline
+ * alert (`[role="alert"][tabindex="-1"]`), and bring the alert into view.
+ * Disabling a submit button while a request is in flight drops focus to
+ * `document.body`; calling this after setting the refusal restores focus to the
+ * problem field or message.
+ */
+export function focusFormRefusal(root: HTMLFormElement | null): void {
+  if (!root) return;
+  const run = () => {
+    const target =
+      root.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+      root.querySelector<HTMLElement>('[role="alert"][tabindex="-1"]');
+    target?.focus({ preventScroll: true });
+    root.querySelector('[role="alert"]')?.scrollIntoView?.({ block: "center", inline: "nearest" });
+  };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+  else run();
+}

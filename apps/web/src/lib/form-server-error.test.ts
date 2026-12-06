@@ -1,8 +1,8 @@
 import { FieldApi, FormApi } from "@tanstack/react-form";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import z from "zod";
 
-import { clearServerFieldError, setServerFieldError } from "./form-server-error";
+import { clearServerFieldError, focusFormRefusal, setServerFieldError } from "./form-server-error";
 
 const WRONG = "That email or password doesn't match.";
 
@@ -64,5 +64,43 @@ describe("setServerFieldError", () => {
     expect(password.state.meta.errors).toEqual([]);
     expect(password.state.value).toBe("wrong-password");
     expect(form.state.canSubmit).toBe(true);
+  });
+});
+
+describe("focusFormRefusal", () => {
+  it("focuses the first invalid field and scrolls the alert into view", () => {
+    const focus = vi.fn();
+    const scrollIntoView = vi.fn();
+    const root = {
+      querySelector: vi.fn((selector: string) => {
+        if (selector === '[aria-invalid="true"]') return { focus };
+        if (selector === '[role="alert"]') return { scrollIntoView };
+        return null;
+      }),
+    } as unknown as HTMLFormElement;
+
+    focusFormRefusal(root);
+    expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: "center", inline: "nearest" });
+  });
+
+  it("falls back to a focusable inline alert when no field is invalid", () => {
+    const focus = vi.fn();
+    const scrollIntoView = vi.fn();
+    const root = {
+      querySelector: vi.fn((selector: string) => {
+        if (selector === '[role="alert"][tabindex="-1"]') return { focus };
+        if (selector === '[role="alert"]') return { scrollIntoView };
+        return null;
+      }),
+    } as unknown as HTMLFormElement;
+
+    focusFormRefusal(root);
+    expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: "center", inline: "nearest" });
+  });
+
+  it("is a no-op for null", () => {
+    expect(() => focusFormRefusal(null)).not.toThrow();
   });
 });

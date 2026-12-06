@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const backend = vi.hoisted(() => ({
@@ -74,5 +75,13 @@ describe("toast facade", () => {
     const { titleOverflowsPill } = await import("./sileo");
     expect(titleOverflowsPill("Saved", () => null)).toBe(false);
     expect(titleOverflowsPill("x".repeat(41), () => null)).toBe(true);
+  });
+
+  it("layers the toast viewport above z-50 dialogs, alert dialogs and sheets", () => {
+    const css = readFileSync(new URL("../styles/globals.css", import.meta.url), "utf8");
+    const block = /:root\s+\[data-sileo-viewport\]\s*\{([^}]*)\}/.exec(css)?.[1];
+    expect(block).toBeDefined();
+    const zIndex = Number(/\bz-index:\s*(\d+)\s*;/.exec(block ?? "")?.[1]);
+    expect(zIndex).toBeGreaterThan(50);
   });
 });

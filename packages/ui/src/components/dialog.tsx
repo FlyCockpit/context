@@ -116,7 +116,7 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="dialog-header"
       className={cn(
-        "sticky top-0 z-10 flex flex-col gap-1 bg-background pt-4 pr-12 text-left md:pr-10",
+        "sticky top-0 z-10 -mx-4 flex flex-col gap-1 bg-background pt-4 pr-16 pl-4 text-left md:pr-14",
         className,
       )}
       {...props}
@@ -138,7 +138,7 @@ function DialogFooter({ className, children, ...props }: React.ComponentProps<"d
     <div
       data-slot="dialog-footer"
       className={cn(
-        "sticky bottom-0 z-10 -mt-2 flex flex-col-reverse gap-2 bg-background pt-2 pb-4 sm:flex-row sm:justify-end",
+        "sticky bottom-0 z-10 -mx-4 -mt-2 flex flex-col-reverse gap-2 bg-background px-4 pt-2 pb-4 sm:flex-row sm:justify-end",
         className,
       )}
       {...props}

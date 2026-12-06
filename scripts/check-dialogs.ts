@@ -71,7 +71,7 @@ export function judgeDialog(label: string, probe: DialogProbe): string[] {
 }
 
 // Runs in the page (agent-browser eval). Self-contained: no closures.
-const PROBE = `(() => {
+export const PROBE = `(() => {
   const popups = [...document.querySelectorAll('[data-slot="dialog-content"], [data-slot="alert-dialog-content"]')];
   const popup = popups[popups.length - 1];
   const out = { vw: document.documentElement.clientWidth, vh: window.innerHeight, popup: null, scrollers: [], covered: [] };
@@ -79,6 +79,9 @@ const PROBE = `(() => {
   const r = popup.getBoundingClientRect();
   out.popup = { top: Math.floor(r.top), bottom: Math.ceil(r.bottom), left: Math.floor(r.left), right: Math.ceil(r.right) };
   for (const el of [popup, ...popup.querySelectorAll("*")]) {
+    // Bounded multi-line inputs (e.g. a pasted SSH private key) intentionally
+    // scroll their own text instead of growing the dialog body.
+    if (el.tagName === "TEXTAREA") continue;
     const oy = getComputedStyle(el).overflowY;
     if ((oy === "auto" || oy === "scroll") && el.scrollHeight > el.clientHeight + 1) {
       const slot = el.getAttribute("data-slot");

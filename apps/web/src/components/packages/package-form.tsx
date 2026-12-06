@@ -324,6 +324,7 @@ export function PackageForm({
                       spellCheck={false}
                       rows={6}
                       maxLength={16_384}
+                      inputClassName="field-sizing-fixed max-h-40 overflow-x-hidden overflow-y-auto font-mono"
                     />
                   )}
                 </form.Field>

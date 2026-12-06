@@ -14,13 +14,13 @@ import { TextField } from "@cockpit-context/ui/components/text-field";
 import { useForm } from "@tanstack/react-form";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ShieldCheck, TriangleAlert } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { type HostScan, hostLabel, parseScanTarget } from "@/lib/access";
-import { setServerFieldError } from "@/lib/form-server-error";
+import { focusFormRefusal, setServerFieldError } from "@/lib/form-server-error";
 import { errorReason, friendly } from "@/utils/friendly-error";
 import { orpc } from "@/utils/orpc";
 
@@ -140,6 +140,7 @@ function ScanForm({
   onCancel: () => void;
 }) {
   const { t } = useTranslation(["dashboard", "common"]);
+  const formRef = useRef<HTMLFormElement>(null);
   // A refusal that is not about the host (offline, rate limit, server error):
   // shown inline without blocking a retry of the same host.
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -165,6 +166,9 @@ function ScanForm({
         }
       }),
     },
+    onSubmitInvalid: () => {
+      focusFormRefusal(formRef.current);
+    },
     onSubmit: async ({ value }) => {
       const target = parseScanTarget(value.host, Number(value.port));
       if (!target) return;
@@ -176,11 +180,13 @@ function ScanForm({
         const message = friendly(error, t("dashboard:access.knownHosts.scan.failed"));
         if (isHostRefusal(errorReason(error))) setServerFieldError(form, "host", message);
         else setSubmitError(message);
+        focusFormRefusal(formRef.current);
       }
     },
   });
   return (
     <form
+      ref={formRef}
       className="flex min-w-0 flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
@@ -217,7 +223,11 @@ function ScanForm({
         </form.Field>
       </div>
       {submitError ? (
-        <p role="alert" className="text-sm text-pretty text-destructive">
+        <p
+          role="alert"
+          tabIndex={-1}
+          className="text-sm text-pretty text-destructive focus:outline-none"
+        >
           {submitError}
         </p>
       ) : null}

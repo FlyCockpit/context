@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { byRole, type CheckRun, formSignIn, pollPage, sessionName } from "./browser-check-lib.ts";
 import { credentials, DIALOGS, SHELL_PAGES, signIn } from "./browser-checks.config.ts";
-import { type DialogProbe, judgeDialog, stepScript } from "./check-dialogs.ts";
+import { type DialogProbe, judgeDialog, PROBE, stepScript } from "./check-dialogs.ts";
 
 const fits: DialogProbe = {
   vw: 1280,
@@ -53,6 +53,16 @@ describe("judgeDialog", () => {
 
   it("fails when no dialog opened", () => {
     assert.deepEqual(judgeDialog("x", { ...fits, popup: null }), ["x: no dialog opened"]);
+  });
+
+  it("probe ignores a scrolling textarea while still flagging scrolling dialog bodies", () => {
+    assert.match(PROBE, /if \(el\.tagName === "TEXTAREA"\) continue;/);
+    const bad = judgeDialog("Import SSH key 390×844", {
+      ...fits,
+      scrollers: [{ name: "[data-slot=dialog-body]", scrollHeight: 920, clientHeight: 740 }],
+    });
+    assert.equal(bad.length, 1);
+    assert.match(bad[0] ?? "", /\[data-slot=dialog-body\] scrolls/);
   });
 });
 

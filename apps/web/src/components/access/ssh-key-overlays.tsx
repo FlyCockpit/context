@@ -20,7 +20,11 @@ import { z } from "zod";
 
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { DEPLOY_KEY_DOCS, type SshKey } from "@/lib/access";
-import { clearServerFieldError, setServerFieldError } from "@/lib/form-server-error";
+import {
+  clearServerFieldError,
+  focusFormRefusal,
+  setServerFieldError,
+} from "@/lib/form-server-error";
 import { errorReason, friendly } from "@/utils/friendly-error";
 import { orpc } from "@/utils/orpc";
 
@@ -256,18 +260,6 @@ export function ImportKeyDialog({
 }
 
 /**
- * After a refusal renders: focus its field and bring its message into view.
- * A pasted key makes the textarea tall, which would leave the message below
- * the dialog's sticky footer.
- */
-function revealRefusal(root: HTMLFormElement | null) {
-  requestAnimationFrame(() => {
-    root?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus({ preventScroll: true });
-    root?.querySelector('[role="alert"]')?.scrollIntoView({ block: "center", inline: "nearest" });
-  });
-}
-
-/**
  * The import form field a refusal is shown under: the passphrase's own, the
  * key for any other refusal of the pasted key, or none (shown inline, and
  * the same values may be sent again).
@@ -311,6 +303,9 @@ function ImportKeyForm({
           ),
       }),
     },
+    onSubmitInvalid: () => {
+      focusFormRefusal(formRef.current);
+    },
     onSubmit: async ({ value }) => {
       setSubmitError(null);
       try {
@@ -326,7 +321,7 @@ function ImportKeyForm({
         const field = importFieldForReason(errorReason(error));
         if (field) setServerFieldError(form, field, message);
         else setSubmitError(message);
-        revealRefusal(formRef.current);
+        focusFormRefusal(formRef.current);
       }
     },
   });
@@ -364,8 +359,8 @@ function ImportKeyForm({
             description={t("dashboard:access.sshKeys.form.privateKeyHint")}
             autoComplete="off"
             spellCheck={false}
-            rows={8}
-            inputClassName="font-mono text-xs"
+            rows={6}
+            inputClassName="field-sizing-fixed max-h-40 overflow-x-hidden overflow-y-auto font-mono"
           />
         )}
       </form.Field>
@@ -381,7 +376,11 @@ function ImportKeyForm({
         )}
       </form.Field>
       {submitError ? (
-        <p role="alert" className="text-sm text-pretty text-destructive">
+        <p
+          role="alert"
+          tabIndex={-1}
+          className="text-sm text-pretty text-destructive focus:outline-none"
+        >
           {submitError}
         </p>
       ) : null}
