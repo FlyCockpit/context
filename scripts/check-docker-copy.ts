@@ -437,6 +437,15 @@ function imageErrors(file: string, text: string, dev = false): string[] {
     found.push(`${file}: ship and validate the Prisma CLI closure.`);
   if (!/--prod[^\n]*--include-workspace-root/.test(instructions))
     found.push(`${file}: include root production dependencies for backup scripts.`);
+  if (/^(?:ARG|ENV)\s+[^\n]*\bTURBO_TOKEN\b/m.test(instructions))
+    found.push(`${file}: TURBO_TOKEN must be a BuildKit secret, never an ARG or ENV.`);
+  if (
+    !instructions.includes("--mount=type=secret,id=turbo_token,required=false") ||
+    !/RUN\s+--mount=type=secret,id=turbo_token,required=false[^\n]*pnpm turbo build --filter=server --filter=web/.test(
+      instructions,
+    )
+  )
+    found.push(`${file}: pass TURBO_TOKEN to turbo build via a BuildKit secret mount.`);
   if (!instructions.includes("node scripts/build-commit.mjs . > apps/server/dist/BUILD_COMMIT"))
     found.push(`${file}: write BUILD_COMMIT into the server artifact.`);
   for (const [key, value] of Object.entries({
@@ -589,6 +598,26 @@ function backupOverlayErrors(text: string): string[] {
       ];
 }
 
+/**
+ * compose.release.yaml disables the local build on `app` and points both `app`
+ * and `backup` at the same explicitly selected published image with
+ * `pull_policy: always`, without adding ports, volumes or environment.
+ */
+function releaseOverlayErrors(text: string): string[] {
+  const body = text
+    .split("\n")
+    .filter((line) => line && !line.trimStart().startsWith("#"))
+    .join("\n");
+  const expectedImage =
+    "${COCKPIT_CONTEXT_IMAGE:?Set COCKPIT_CONTEXT_IMAGE to a published image, e.g. ghcr.io/flycockpit/context:1.0.0}";
+  return body ===
+    `services:\n  app:\n    build: !reset null\n    image: ${expectedImage}\n    pull_policy: always\n  backup:\n    image: ${expectedImage}\n    pull_policy: always`
+    ? []
+    : [
+        "compose.release.yaml: overlay must clear app.build, set app and backup to the same required COCKPIT_CONTEXT_IMAGE with pull_policy: always, and add nothing else.",
+      ];
+}
+
 function verify(): string[] {
   const found: string[] = [];
   const members = discoverMembers();
@@ -633,6 +662,7 @@ function verify(): string[] {
   )
     found.push("compose.vps.yaml: overlay may add only the loopback app port.");
   found.push(...backupOverlayErrors(readFileSync(resolve(ROOT, "compose.backup.yaml"), "utf8")));
+  found.push(...releaseOverlayErrors(readFileSync(resolve(ROOT, "compose.release.yaml"), "utf8")));
   const ignore = readFileSync(resolve(ROOT, ".dockerignore"), "utf8");
   for (const item of [".docker-volumes/", "!LICENSE", "!THIRD-PARTY-LICENSES.md"])
     if (!ignore.split("\n").includes(item)) found.push(`.dockerignore: missing ${item}.`);
@@ -654,6 +684,8 @@ if (process.argv.includes("--self-test")) {
     ["COPY package.json scripts/install-pnpm.mjs /tmp/pnpm-bootstrap/", ""],
     ['ENTRYPOINT ["docker-entrypoint.sh"]', 'ENTRYPOINT ["tini", "--", "docker-entrypoint.sh"]'],
     ["  tini \\\n", ""],
+    ['ARG TURBO_TEAM=""', 'ARG TURBO_TOKEN=""\nARG TURBO_TEAM=""'],
+    ["--mount=type=secret,id=turbo_token,required=false \\", "\\"],
   ]) {
     if (imageErrors("fixture", text.replace(before!, after!)).length === 0)
       throw new Error(`Mutation escaped: ${before}`);
@@ -697,6 +729,16 @@ if (process.argv.includes("--self-test")) {
   ])
     if (backupOverlayErrors(mutation).length === 0)
       throw new Error("compose.backup.yaml mutation escaped");
+  const releaseOverlay = readFileSync(resolve(ROOT, "compose.release.yaml"), "utf8");
+  deepStrictEqual(releaseOverlayErrors(releaseOverlay), []);
+  for (const mutation of [
+    releaseOverlay.replace("    build: !reset null\n", ""),
+    releaseOverlay.replace(/\n {2}backup:[\s\S]*$/, "\n"),
+    releaseOverlay.replace("pull_policy: always", "pull_policy: missing"),
+    `${releaseOverlay}    ports: ["3000:3000"]\n`,
+  ])
+    if (releaseOverlayErrors(mutation).length === 0)
+      throw new Error("compose.release.yaml mutation escaped");
   console.log("Docker/Compose contract self-tests passed.");
 }
 const failures = verify();

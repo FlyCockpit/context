@@ -1,0 +1,12 @@
+# Pull a published release image instead of building from source (docs/deploy.md).
+# Set COCKPIT_CONTEXT_IMAGE in .env or the shell, e.g.:
+#   COCKPIT_CONTEXT_IMAGE=ghcr.io/flycockpit/context:1.0.0
+#   COCKPIT_CONTEXT_IMAGE=ghcr.io/flycockpit/context:1.0.0@sha256:<digest>
+services:
+  app:
+    build: !reset null
+    image: ${COCKPIT_CONTEXT_IMAGE:?Set COCKPIT_CONTEXT_IMAGE to a published image, e.g. ghcr.io/flycockpit/context:1.0.0}
+    pull_policy: always
+  backup:
+    image: ${COCKPIT_CONTEXT_IMAGE:?Set COCKPIT_CONTEXT_IMAGE to a published image, e.g. ghcr.io/flycockpit/context:1.0.0}
+    pull_policy: always

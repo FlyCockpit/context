@@ -14,7 +14,22 @@ cd context
 cp .env.example .env
 ```
 
-Edit `.env` privately. Generated examples contain placeholders, not deployment credentials. Do not use `.env.docker.defaults` for production. The supplied Compose file builds `Dockerfile` locally. Each release is published as `ghcr.io/flycockpit/context:<version>` for linux/amd64 and linux/arm64. To use a published image instead of building, override the app and optional backup image consistently and pull the selected release; prefer a digest for immutable deployments.
+Edit `.env` privately. Generated examples contain placeholders, not deployment credentials. Do not use `.env.docker.defaults` for production. The supplied Compose file builds `Dockerfile` locally. Each release is published as `ghcr.io/flycockpit/context:<version>` for linux/amd64 and linux/arm64, with signed SLSA build-provenance attestations for releases published after 1.0.0:
+
+```sh
+# Verify a published release image before pulling (requires GitHub CLI `gh`)
+gh attestation verify oci://ghcr.io/flycockpit/context:<version> --repo FlyCockpit/context
+```
+
+To run a published release image instead of building from source, add `compose.release.yaml` and set `COCKPIT_CONTEXT_IMAGE` in `.env` (prefer a digest for immutable deployments). It disables the local build on `app`, points both `app` and the optional `backup` service at the same image, and sets `pull_policy: always`:
+
+```sh
+# Put COCKPIT_CONTEXT_IMAGE=ghcr.io/flycockpit/context:<version>@sha256:<digest> in .env (or export it)
+docker compose -p cockpit-context -f compose.yaml -f compose.release.yaml -f compose.vps.yaml pull
+docker compose -p cockpit-context -f compose.yaml -f compose.release.yaml -f compose.vps.yaml up -d
+```
+
+Add `-f compose.backup.yaml --profile backup` when enabling local pre-migration dumps and the daily backup scheduler.
 
 A first deployment needs only `POSTGRES_PASSWORD`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `COCKPIT_CONTEXT_ENCRYPTION_KEYS` and `ADMIN_EMAILS`, plus `TRUST_PROXY_HOPS=1` behind Traefik/Dokploy or Caddy (the default `0` keys every request on the proxy). Compose supplies the database URL, production mode, storage path and migration defaults. Model credentials are needed when you want real answers. No backup settings, backup volume or scheduler are required: migrations run without a backup, and startup logs one notice explaining how to opt in.
 

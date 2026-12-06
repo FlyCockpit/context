@@ -178,6 +178,7 @@ export const RULES: readonly Rule[] = [
       "THIRD-PARTY-LICENSES.md",
       "biome.json",
       "compose.backup.yaml",
+      "compose.release.yaml",
       "compose.vps.yaml",
       "compose.yaml",
       "docker-compose.agent.yml",

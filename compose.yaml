@@ -1,6 +1,7 @@
 # Cockpit Context: one app replica and a private Postgres database.
 # Dokploy routes to app:3000 using its domain UI; this file publishes no ports.
-# Plain VPS: docker compose -f compose.yaml -f compose.vps.yaml up -d --build
+# Plain VPS (build): docker compose -f compose.yaml -f compose.vps.yaml up -d --build
+# Published image:   COCKPIT_CONTEXT_IMAGE=ghcr.io/flycockpit/context:<version> docker compose -f compose.yaml -f compose.release.yaml -f compose.vps.yaml up -d
 name: cockpit-context
 
 services:

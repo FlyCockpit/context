@@ -161,7 +161,10 @@ test("build-container builds and scans amd64 and arm64 natively without QEMU, an
   )?.[1];
   assert.ok(publishJob, "publish-container job is required");
   assert.match(publishJob, /needs: \[validate, build-container\]/);
-  assert.match(publishJob, /permissions:\n {6}contents: read\n {6}packages: write/);
+  assert.match(
+    publishJob,
+    /permissions:\n {6}contents: read\n {6}packages: write\n {6}id-token: write\n {6}attestations: write/,
+  );
   assert.match(publishJob, /docker buildx imagetools create/);
   assert.match(publishJob, /--tag "\$IMAGE:\$IMAGE_TAG"/);
   assert.match(publishJob, /--tag "\$IMAGE:latest"/);
@@ -177,6 +180,19 @@ test("build-container builds and scans amd64 and arm64 natively without QEMU, an
     publishJob,
     /--annotation "index:org\.opencontainers\.image\.version=\$\{RELEASE_VERSION\}"/,
   );
+  assert.match(
+    publishJob,
+    /INDEX_DIGEST=\$\(docker buildx imagetools inspect "\$IMAGE:\$IMAGE_TAG" --format '\{\{json \.Manifest\.Digest\}\}' \| tr -d '"'\)/,
+  );
+  assert.match(publishJob, /echo "digest=\$INDEX_DIGEST" >> "\$GITHUB_OUTPUT"/);
+  assert.match(
+    publishJob,
+    /uses: actions\/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4\.2\.2/,
+  );
+  assert.match(publishJob, /subject-name: ghcr\.io\/flycockpit\/context/);
+  assert.match(publishJob, /subject-digest: \$\{\{ steps\.publish\.outputs\.digest \}\}/);
+  assert.match(publishJob, /push-to-registry: true/);
+  assert.match(publishJob, /create-storage-record: false/);
 });
 
 test("a dry run accepts an unreleased CHANGELOG heading but keeps every other check", () => {

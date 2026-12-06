@@ -4,6 +4,11 @@ All notable changes are documented here using [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Added
+
+- Added `compose.release.yaml` for running the published `ghcr.io/flycockpit/context` release image consistently for both `app` and `backup` without building locally ([docs/deploy.md](./docs/deploy.md)).
+- Release workflow now publishes signed SLSA build-provenance attestations for the multi-arch container image index (`actions/attest-build-provenance`, pushed to GHCR), and `Dockerfile` now accepts optional `TURBO_TOKEN` via a BuildKit secret mount instead of `ARG`/`ENV`.
+
 ### Security
 
 - Upgraded the Better Auth family (`better-auth`, `@better-auth/oauth-provider`, `@better-auth/mcp`, `@better-auth/cimd`) from `1.7.18` to `1.7.29` (no schema migration), picking up upstream OAuth cross-client refresh-token revocation fixes and adapting `credential-setup-adapter` so password-reset locks and spend admission run before 1.7.29's duplicate-verification cleanup.
