@@ -12,6 +12,7 @@ All notable changes are documented here using [Keep a Changelog](https://keepach
 
 ### Fixed
 
+- Production access logging (`apps/server/src/request-log.ts`) now omits successful `GET`/`HEAD` `/health`, `/ready` and static asset requests (keeping errors and non-asset requests), and unclaimed first-admin `[bootstrap]` notices now re-print the same token every 5 minutes until an account exists (and never after) so the bootstrap token stays easy to find in short container log views. Updated `docs/deploy.md` and `compose.yaml` to document the published multi-arch `ghcr.io/flycockpit/context` image path first and added a One-click (Dokploy) quick-start section ([docs/deploy.md](./docs/deploy.md#one-click-dokploy)).
 - Long, multi-line, and description-bearing toasts now wrap cleanly inside a popover card under a short localized status title (`en-US` and `es-MX` via `UiLabelsBridge`), fit narrow 320 px phone viewports without horizontal overflow or SVG clipping, lazy-load `sileo` via a bounded deferred queue (`sileo-toaster.tsx`), and announce once through always-mounted `sr-only` polite/assertive live regions while silencing `sileo`'s dynamic viewport (`aria-live="off"`).
 
 ### Security

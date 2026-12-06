@@ -1,7 +1,7 @@
 # Cockpit Context: one app replica and a private Postgres database.
 # Dokploy routes to app:3000 using its domain UI; this file publishes no ports.
-# Plain VPS (build): docker compose -f compose.yaml -f compose.vps.yaml up -d --build
-# Published image:   COCKPIT_CONTEXT_IMAGE=ghcr.io/flycockpit/context:<version> docker compose -f compose.yaml -f compose.release.yaml -f compose.vps.yaml up -d
+# Published image:   COCKPIT_CONTEXT_IMAGE=ghcr.io/flycockpit/context:1.0.0 docker compose -f compose.yaml -f compose.release.yaml -f compose.vps.yaml up -d
+# Build from source: docker compose -f compose.yaml -f compose.vps.yaml up -d --build
 name: cockpit-context
 
 services:
@@ -13,7 +13,7 @@ services:
         IMAGE_VERSION: ${IMAGE_VERSION:-dev}
         VCS_REF: ${VCS_REF:-}
     image: cockpit-context-app:${COCKPIT_CONTEXT_IMAGE_TAG:-latest}
-    # Release image: ghcr.io/flycockpit/context:<version>
+    # Public multi-arch release image: ghcr.io/flycockpit/context:<version> (e.g. 1.0.0); add compose.release.yaml to pull it instead of building.
     restart: unless-stopped
     env_file:
       - path: ${COCKPIT_CONTEXT_ENV_FILE:-.env}

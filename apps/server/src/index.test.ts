@@ -191,3 +191,81 @@ describe("auth email post-HTTP drain wiring", () => {
     expect(message).toContain("2 in flight");
   });
 });
+
+describe("production access-log and bootstrap reminder wiring", () => {
+  it("quiets probes and static assets only in production", async () => {
+    const logStart = source.indexOf("const quietAccessLogs =");
+    const logEnd = source.indexOf("\n});", logStart) + "\n});".length;
+    if (logStart < 0 || logEnd <= logStart) {
+      throw new Error("Request log middleware missing");
+    }
+    const { requestLog } = await import("./request-log.js");
+    for (const [nodeEnv, expectedLines] of [
+      ["production", 0],
+      ["development", 2],
+    ] as const) {
+      const logged: string[] = [];
+      const testApp = new Hono();
+      runInNewContext(source.slice(logStart, logEnd), {
+        app: testApp,
+        env: { NODE_ENV: nodeEnv },
+        requestLog,
+        console: { log: (line: string) => logged.push(line) },
+      });
+      testApp.get("/health", (c) => c.json({ ok: true }));
+      const res = await testApp.request("/health");
+      expect(res.status).toBe(200);
+      expect(logged).toHaveLength(expectedLines);
+    }
+  });
+
+  it("stops the bootstrap reminder on server shutdown", () => {
+    expect(source).toContain("lifecycle.onShutdown(() => stopBootstrapNoticeReminder());");
+  });
+
+  it("serializes bootstrap startup and reminder checks under a short SHARE lock on user", async () => {
+    const bootStart = source.indexOf("await issueBootstrapTokenIfNeeded({");
+    const bootEnd = source.indexOf("\n  });", bootStart) + "\n  });".length;
+    if (bootStart < 0 || bootEnd <= bootStart) {
+      throw new Error("Bootstrap token initialization missing");
+    }
+    const executedSql: string[] = [];
+    let capturedLock:
+      | (<T>(run: (countUsers: () => Promise<number>) => Promise<T>) => Promise<T>)
+      | undefined;
+    const tx = {
+      $executeRaw: vi.fn(async (strings: TemplateStringsArray) => {
+        executedSql.push(strings.join(""));
+        return 0;
+      }),
+      user: {
+        findFirst: vi.fn(async () => null),
+      },
+    };
+    const prisma = {
+      user: { findFirst: vi.fn(async () => null) },
+      $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
+    };
+    const issueBootstrapTokenIfNeeded = vi.fn(
+      async (deps: { withBootstrapLock?: typeof capturedLock }) => {
+        capturedLock = deps.withBootstrapLock;
+        return true;
+      },
+    );
+    await runInNewContext(`(async () => {\n${source.slice(bootStart, bootEnd)}\n})()`, {
+      ADMIN_EMAILS: new Set(["admin@example.test"]),
+      FORCE_SSO: false,
+      prisma,
+      issueBootstrapTokenIfNeeded,
+      console: { log: vi.fn(), warn: vi.fn() },
+    });
+    expect(capturedLock).toBeDefined();
+    const count = await capturedLock?.(async (checkUsers) => checkUsers());
+    expect(count).toBe(0);
+    expect(executedSql).toEqual([
+      "SET LOCAL lock_timeout = '2s'",
+      'LOCK TABLE "user" IN SHARE MODE',
+    ]);
+    expect(tx.user.findFirst).toHaveBeenCalledWith({ select: { id: true } });
+  });
+});

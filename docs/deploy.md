@@ -14,24 +14,38 @@ cd context
 cp .env.example .env
 ```
 
-Edit `.env` privately. Generated examples contain placeholders, not deployment credentials. Do not use `.env.docker.defaults` for production. The supplied Compose file builds `Dockerfile` locally. Each release is published as `ghcr.io/flycockpit/context:<version>` for linux/amd64 and linux/arm64, with signed SLSA build-provenance attestations for releases published after 1.0.0:
+Edit `.env` privately. Generated examples contain placeholders, not deployment credentials. Do not use `.env.docker.defaults` for production.
+
+### Published image (recommended)
+
+Public multi-arch (`linux/amd64` and `linux/arm64`) release images are published to GitHub Container Registry as `ghcr.io/flycockpit/context:<version>` (for example `ghcr.io/flycockpit/context:1.0.0`), with signed SLSA build-provenance attestations for releases published after 1.0.0:
 
 ```sh
 # Verify a published release image before pulling (requires GitHub CLI `gh`)
 gh attestation verify oci://ghcr.io/flycockpit/context:<version> --repo FlyCockpit/context
 ```
 
-To run a published release image instead of building from source, add `compose.release.yaml` and set `COCKPIT_CONTEXT_IMAGE` in `.env` (prefer a digest for immutable deployments). It disables the local build on `app`, points both `app` and the optional `backup` service at the same image, and sets `pull_policy: always`:
+Add `compose.release.yaml` and set `COCKPIT_CONTEXT_IMAGE` in `.env` (prefer a digest for immutable deployments). It disables the local build on `app`, points both `app` and the optional `backup` service at the same published image, and sets `pull_policy: always`:
 
 ```sh
-# Put COCKPIT_CONTEXT_IMAGE=ghcr.io/flycockpit/context:<version>@sha256:<digest> in .env (or export it)
+# Put COCKPIT_CONTEXT_IMAGE=ghcr.io/flycockpit/context:1.0.0 (or <version>@sha256:<digest>) in .env
 docker compose -p cockpit-context -f compose.yaml -f compose.release.yaml -f compose.vps.yaml pull
 docker compose -p cockpit-context -f compose.yaml -f compose.release.yaml -f compose.vps.yaml up -d
 ```
 
-Add `-f compose.backup.yaml --profile backup` when enabling local pre-migration dumps and the daily backup scheduler.
+Add `-f compose.backup.yaml --profile backup` when enabling local pre-migration dumps and the daily backup scheduler. To build `Dockerfile` locally from source instead, omit `-f compose.release.yaml` and pass `--build` to `docker compose up -d --build`.
 
 A first deployment needs only `POSTGRES_PASSWORD`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `COCKPIT_CONTEXT_ENCRYPTION_KEYS` and `ADMIN_EMAILS`, plus `TRUST_PROXY_HOPS=1` behind Traefik/Dokploy or Caddy (the default `0` keys every request on the proxy). Compose supplies the database URL, production mode, storage path and migration defaults. Model credentials are needed when you want real answers. No backup settings, backup volume or scheduler are required: migrations run without a backup, and startup logs one notice explaining how to opt in.
+
+## One-click (Dokploy)
+
+The Dokploy template installs the published multi-arch `ghcr.io/flycockpit/context` release image alongside private PostgreSQL 18, pre-populating `POSTGRES_PASSWORD`, `BETTER_AUTH_SECRET`, `COCKPIT_CONTEXT_ENCRYPTION_KEYS`, `BETTER_AUTH_URL` and `TRUST_PROXY_HOPS=1`:
+
+1. **Set `ADMIN_EMAILS`.** Open the **Environment** tab, change `ADMIN_EMAILS` to your own email address (and optionally uncomment the Model Provider group for `OPENROUTER_API_KEY` and `COCKPIT_CONTEXT_MODEL` to enable AI investigations), then click **Save**.
+2. **Enable HTTPS on the domain.** Open the **Domains** tab and turn on **HTTPS** (Let's Encrypt) on the generated domain — or attach your own HTTPS domain and update `BETTER_AUTH_URL` to match.
+3. **Deploy and claim the `[bootstrap]` token from Logs.** Deploy the stack, open the **Logs** tab to copy the one-time `[bootstrap]` token printed on boot (it repeats every 5 minutes while unclaimed, and production access logs omit `/health`, `/ready` and static assets so startup notices stay visible), then visit `https://<your-domain>/signup` with your `ADMIN_EMAILS` address and token to create the first administrator (no SMTP required). Enroll 2FA within the 24-hour grace period.
+
+Optional groups (SMTP, OIDC SSO, S3 backups, storage and privacy tuning) can be uncommented in the **Environment** tab and applied with a redeploy. For custom Compose edits or building from Git, see [Dokploy Compose](#dokploy-compose).
 
 ## Configuration
 
@@ -74,8 +88,8 @@ By default every git remote (HTTPS and SSH, including host-key scans) must resol
 
 The first administrator is created through `/signup` with an `ADMIN_EMAILS` address **and a one-time bootstrap token**:
 
-- While no account exists and `ADMIN_EMAILS` is set, every server start prints a fresh token to the boot log, on lines starting with `[bootstrap]` (for example `docker compose -p cockpit-context logs app | grep '\[bootstrap\]'`). The signup form asks for it.
-- The token is held in memory only and compared in constant time. A restart replaces it; the previous one stops working. It is never printed again once used.
+- While no account exists and `ADMIN_EMAILS` is set, every server start prints a fresh token to the boot log, on lines starting with `[bootstrap]` (for example `docker compose -p cockpit-context logs app | grep '\[bootstrap\]'`), and re-prints the same unclaimed-token notice every 5 minutes until an account exists so it stays easy to find in short log views. In production, successful `/health`, `/ready` and static asset requests are omitted from access logs so they do not scroll startup notices out of view. The signup form asks for the token.
+- The token is held in memory only and compared in constant time. A restart replaces it; the previous one stops working. Once any account exists, the token is revoked and the notice is never printed again.
 - The bootstrap closes for good as soon as **any** account exists, with or without SMTP. A guessed listed address without the token gets the same refusal as any other address. Later administrators are invited or promoted from Admin → Users.
 - Until that first account exists, the bootstrap is the **only** way in, even with `SIGNUP_ENABLED=true`: every other sign-up (a wrong or old token, an address not in `ADMIN_EMAILS`, SSO) is refused and creates nothing, so you can correct the token or address and try again. Open sign-up and SSO sign-in start creating accounts once the administrator exists. `FORCE_SSO=true` turns password sign-up off, so create the administrator with `FORCE_SSO` unset, then, still with it unset and SSO configured, sign in once with SSO as that administrator. Better-Auth links the SSO identity to the password account only when the identity provider sends the same email marked verified. Turn `FORCE_SSO` on only after that sign-in works: it also turns password sign-in off, so an administrator whose SSO identity does not link would be locked out.
 - If accounts exist but none is an administrator (data from an older release, or an administrator removed from the database by hand), the bootstrap stays closed and the sign-in page says so. To recover, promote an existing account from the database (the address in lowercase; on Dokploy run the `psql … -c` part in the Postgres service's terminal):
@@ -91,10 +105,10 @@ The first administrator is created through `/signup` with an `ADMIN_EMAILS` addr
 Treat the boot log as secret until the first signup is done. The token makes a reachable form safe to leave up briefly, but finishing signup privately before routing the public domain is still the most conservative path. One concrete private setup uses a temporary local HTTPS origin:
 
 1. Keep the public domain unrouted and public app ingress closed. Set `BETTER_AUTH_URL=https://localhost:8443`, `COCKPIT_CONTEXT_HTTP_PORT=3036`, `TRUST_PROXY_HOPS=1` for the Caddy proxy, your `ADMIN_EMAILS`, secrets and model settings.
-2. On the host, start with the loopback overlay:
+2. On the host, start with the published image and loopback overlay (omit `-f compose.release.yaml` and add `--build` if building from source):
 
    ```sh
-   docker compose -p cockpit-context -f compose.yaml -f compose.vps.yaml up -d --build
+   docker compose -p cockpit-context -f compose.yaml -f compose.release.yaml -f compose.vps.yaml up -d
    ```
 
 3. Run a temporary Caddy listener on the server, bound only to loopback:
@@ -137,6 +151,8 @@ Use your own domain, DNS and TLS configuration. Preserve `/mcp`, `/api/auth/*` a
 No public IP (a home server behind NAT or CGNAT)? Put a Cloudflare Tunnel in front instead of a public Caddy site: [Home server behind a Cloudflare Tunnel](#home-server-behind-a-cloudflare-tunnel).
 
 ## Dokploy Compose
+
+For standard installs, use [One-click (Dokploy)](#one-click-dokploy) with the published image. Use manual Dokploy Compose below when you want to build from Git or customize the Compose file.
 
 Create a distinct Compose project for this repository, using `compose.yaml` alone. Its services have no host-port mappings. Set the production environment before first boot and finish the private administrator setup above. In the Dokploy domain UI add your domain for service **app**, container port **3000**, with HTTPS. **Set `TRUST_PROXY_HOPS=1` yourself** in the Compose environment: this repository has no Dokploy config generator to set it, and the default `0` (direct deployment) makes every request behind Traefik look like it comes from the proxy, so per-IP rate limits and sign-in failure limits would be shared by all clients. Count any additional trusted proxy in front of Traefik too. Attach only the app to the proxy network through Dokploy's supported routing; keep Postgres on the project-private internal network. Do not attach the database to a shared proxy network or add a generic global `postgres` alias there.
 

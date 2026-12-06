@@ -12,7 +12,10 @@ import {
   pendingAuthEmailDeliveries,
   type Session,
 } from "@cockpit-context/auth";
-import { issueBootstrapTokenIfNeeded } from "@cockpit-context/auth/bootstrap-token";
+import {
+  issueBootstrapTokenIfNeeded,
+  stopBootstrapNoticeReminder,
+} from "@cockpit-context/auth/bootstrap-token";
 import { handlePasswordAuthRequest } from "@cockpit-context/auth/password-auth-handler";
 import { syncPasswordPepper } from "@cockpit-context/auth/password-pepper-store";
 import { getSignupAvailability } from "@cockpit-context/auth/signup-availability";
@@ -151,10 +154,15 @@ app.use("/*", async (c, next) => {
 });
 
 // Logger — prepends the request ID for correlation. `requestLog` writes the
-// path only (no query string, no credential segments, no client IP).
+// path only (no query string, no credential segments, no client IP), and in
+// production omits successful health/readiness probes and static assets so
+// startup notices (such as `[bootstrap]`) stay visible in short log views.
+const quietAccessLogs = env.NODE_ENV === "production";
 app.use("/*", async (c, next) => {
   const reqId = c.get("requestId") ?? "-";
-  return requestLog((message) => console.log(`[${reqId}] ${message}`))(c, next);
+  return requestLog((message) => console.log(`[${reqId}] ${message}`), {
+    quietProbesAndAssets: quietAccessLogs,
+  })(c, next);
 });
 
 const listenPort = env.SERVER_PORT ?? env.PORT ?? 3000;
@@ -231,6 +239,7 @@ app.get("/health", (c) => c.json({ ok: true }));
 const buildCommit = readBuildCommit();
 const lifecycle = createServerLifecycle();
 lifecycle.onShutdown(() => mcpEndpoints.close());
+lifecycle.onShutdown(() => stopBootstrapNoticeReminder());
 lifecycle.addPostHttpDrain(async (budgetMs) => {
   const drained = await drainAuthEmailDeliveries(budgetMs);
   if (!drained) {
@@ -612,16 +621,33 @@ if (env.NODE_ENV === "production") {
 // First-admin bootstrap, see
 // docs/deploy.md § First administrator: private access before public exposure
 // While no account exists and ADMIN_EMAILS is set, print a one-time token the
-// first signup must present. Memory only (every restart replaces it) and never
-// logged again. A failed read must not stop the server: it only means no token
-// this boot, and the setup card then asks for a restart.
+// first signup must present and re-print that same unclaimed-token notice
+// periodically until an account exists (never after). Memory only (every
+// restart replaces it). A failed read must not stop the server: it only means
+// no token this boot, and the setup card then asks for a restart.
 try {
   await issueBootstrapTokenIfNeeded({
     adminEmailCount: ADMIN_EMAILS.size,
     passwordSignupEnabled: !FORCE_SSO,
     // pagination:audited — bounded by findFirst (existence check)
     countUsers: async () => ((await prisma.user.findFirst({ select: { id: true } })) ? 1 : 0),
+    // Serialize startup issuance and reminder checks/emission against
+    // concurrent user inserts (in-process or out-of-band) via a brief SHARE
+    // lock on "user".
+    withBootstrapLock: (run) =>
+      prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SET LOCAL lock_timeout = '2s'`;
+          await tx.$executeRaw`LOCK TABLE "user" IN SHARE MODE`;
+          return run(async () => {
+            // pagination:audited — bounded by findFirst (existence check)
+            return (await tx.user.findFirst({ select: { id: true } })) ? 1 : 0;
+          });
+        },
+        { maxWait: 2_000, timeout: 5_000 },
+      ),
     log: (message) => console.log(message),
+    warn: (message) => console.warn(message),
   });
 } catch (err) {
   const errLabel = err instanceof Error ? err.name : "unknown error";
