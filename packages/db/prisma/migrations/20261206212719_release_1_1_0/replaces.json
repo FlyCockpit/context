@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "release": "20261206212719_release_1_1_0",
+  "tag": "v1.0.0",
+  "replaces": [
+    {
+      "name": "20261206130956_add_usage_ledger",
+      "checksum": "3768e81ea8874cbed0d58562e83f1caae3eaaf9075f7072ca9f4a084ac1dbd8b",
+      "contractChecksum": null
+    }
+  ]
+}

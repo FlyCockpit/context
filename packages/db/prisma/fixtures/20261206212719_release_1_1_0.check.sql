@@ -1,3 +1,4 @@
+-- from 20261206130956_add_usage_ledger.check.sql
 -- Every SELECT returns zero violating rows; behavioral probes always roll back
 -- and create their own rollback-scoped probe rows so release-upgrade checks that
 -- omit later-migration fixture files pass cleanly.

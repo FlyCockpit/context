@@ -33,7 +33,7 @@ import { registerMcpTools } from "./tools";
  * comes from `mcp/auth.ts` after the credential was resolved.
  */
 
-const MCP_SERVER_INFO = { name: "cockpit-context", version: "1.0.0" } as const;
+const MCP_SERVER_INFO = { name: "cockpit-context", version: "1.1.0" } as const;
 
 /** Stateless, so the tool list never changes mid-connection. */
 const MCP_SERVER_CAPABILITIES = { tools: { listChanged: false }, logging: {} } as const;
