@@ -56,6 +56,24 @@
       "signupOpen": "Abierto",
       "signupClosed": "Cerrado"
     },
+    "spend": {
+      "title": "Gasto",
+      "description": "Gasto de modelos de toda la instancia en UTC. Incluye conversaciones y cuentas eliminadas; sin desglose por usuario.",
+      "monthUtc": "Este mes (UTC)",
+      "todayUtc": "Hoy (UTC)",
+      "allTime": "Histórico",
+      "runs_one": "{{formatted}} ejecución",
+      "runs_other": "{{formatted}} ejecuciones",
+      "tokens": "{{input}} de entrada / {{output}} de salida",
+      "questionsCount_one": "{{formatted}} pregunta",
+      "questionsCount_other": "{{formatted}} preguntas",
+      "breakdownQuestions": "Este mes (UTC): {{amount}} en {{questions}}",
+      "breakdownSummaries": "Resúmenes de vista general: {{amount}} ({{runs}})",
+      "unpricedCalls_one": "{{formatted}} llamada sin precio en el histórico",
+      "unpricedCalls_other": "{{formatted}} llamadas sin precio en el histórico",
+      "partialShort": "≥ {{amount}}",
+      "unknownShort": "Desconocido"
+    },
     "review": "Revisar"
   },
   "seedPage": {

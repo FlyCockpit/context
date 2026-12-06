@@ -11,6 +11,7 @@ import { reasonError } from "../lib/domain-errors";
 import { findOwnedOrThrow } from "../lib/ownership";
 import { cursorPage, cursorPageInput, pageTake, withCursor } from "../lib/pagination";
 import { entityId } from "../lib/schemas";
+import { type CredentialMonthSpend, getGrantMonthSpend, ZERO_CREDENTIAL_SPEND } from "../lib/spend";
 
 /**
  * OAuth MCP connections (docs/mcp.md): Cockpit Context's per-connection
@@ -34,7 +35,7 @@ const grantSelect = {
 
 type GrantRow = Prisma.McpGrantGetPayload<{ select: typeof grantSelect }>;
 
-function serializeGrant(row: GrantRow) {
+function serializeGrant(row: GrantRow, monthSpend: CredentialMonthSpend = ZERO_CREDENTIAL_SPEND) {
   return {
     id: row.id,
     createdAt: row.createdAt,
@@ -46,6 +47,7 @@ function serializeGrant(row: GrantRow) {
     lastUsedAt: row.lastUsedAt,
     revokedAt: row.revokedAt,
     state: row.revokedAt ? ("revoked" as const) : ("active" as const),
+    monthSpend,
   };
 }
 
@@ -58,7 +60,16 @@ export const mcpConnectionsRouter = {
       select: grantSelect,
     });
     const page = cursorPage(rows, input.limit, "createdAt");
-    return { items: page.items.map(serializeGrant), nextCursor: page.nextCursor };
+    const spendByGrant = await getGrantMonthSpend(
+      context.session.user.id,
+      page.items.map((row) => row.id),
+    );
+    return {
+      items: page.items.map((row) =>
+        serializeGrant(row, spendByGrant.get(row.id) ?? ZERO_CREDENTIAL_SPEND),
+      ),
+      nextCursor: page.nextCursor,
+    };
   }),
 
   update: protectedProcedure

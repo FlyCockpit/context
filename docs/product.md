@@ -16,6 +16,7 @@ An organization can run one instance for its developers. An agent harness can ru
 | SSH key / known host | Encrypted saved credentials and confirmed host fingerprints. |
 | MCP credential | A per-user API token or OAuth grant with proposal controls. |
 | Conversation / run / turn | An owner-only investigation thread, bounded execution and saved messages/tool results. |
+| Usage ledger | A durable append-only record of each run's tokens, cost and unpriced calls (`usage_ledger`). Survives conversation deletion, retention pruning and account/credential removal (`SetNull`) so UTC calendar totals stay accurate. |
 | Conversation pin | An owner's shortcut to one of their own conversations on the signed-in home, in their order (at most 12). Removed with the conversation or the account, and never shown for a conversation its user does not own. |
 | Job | Background work in PostgreSQL, executed within the app process. |
 
@@ -41,7 +42,7 @@ A web conversation opens at once; its first run resolves the requested version (
 - Tokens act as their owning user. Separate tokens allow separate revocation and per-credential budgets, but share user concurrency and any aggregate user cap. Tokens may be created without expiry; choose an expiry when appropriate.
 - Completed answers are reused only within one account and only for identical MCP questions (in memory, `COCKPIT_CONTEXT_ANSWER_CACHE_*`). Public clones/checkouts/overviews are reused across users; other questions start runs.
 - One app replica is required. Concurrency, rate limiters and event delivery are process-local. Summary runs count globally but bypass main-run per-user concurrency; strict distributed fairness and per-user storage quotas are not provided.
-- Administrators do not have a per-user spend dashboard or an individual-token override for other users. Archiving a user revokes all that user's credentials.
+- Administrators see instance-wide UTC spend totals (today, this month, all time, split between questions and overview summaries) on the admin overview, but do not have a per-user spend dashboard or an individual-token override for other users. Archiving a user revokes all that user's credentials.
 - Go/Rust language servers, dependency execution, embeddings/RAG search, billing and conversation sharing are not shipped.
 - Cache pruning is instance-wide. One-time-key snapshot clones may not be reproducible after loss: protect them separately from database dumps.
 

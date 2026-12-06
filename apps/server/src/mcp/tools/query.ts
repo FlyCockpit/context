@@ -1,3 +1,4 @@
+import { formatUsdMicros } from "@cockpit-context/config/spend";
 import prisma from "@cockpit-context/db";
 import { env } from "@cockpit-context/env/server";
 import { cachedResolveTarget, isRepoError, type RepoError } from "@cockpit-context/repos";
@@ -113,7 +114,9 @@ export type QuerySpend = {
  */
 export type QueryUsage = {
   cost_usd_micros: number | null;
+  cost_usd_formatted: string | null;
   priced: boolean;
+  unpriced: boolean;
   input_tokens: number;
   output_tokens: number;
   /** Input tokens read from the provider's prompt cache; 0 when it reported none. */
@@ -460,7 +463,9 @@ export function queryUsage(spend: QuerySpend): QueryUsage {
   const priced = spend.unpricedCalls === 0;
   return {
     cost_usd_micros: priced ? spend.costUsdMicros : null,
+    cost_usd_formatted: priced ? formatUsdMicros(spend.costUsdMicros, "en-US") : null,
     priced,
+    unpriced: !priced,
     input_tokens: spend.inputTokens,
     output_tokens: spend.outputTokens,
     cached_input_tokens: spend.cachedInputTokens,
@@ -471,7 +476,9 @@ export function queryUsage(spend: QuerySpend): QueryUsage {
 /** What a reused result spent: nothing (the investigation was someone else's call). */
 const NO_NEW_SPEND: QueryUsage = {
   cost_usd_micros: 0,
+  cost_usd_formatted: "$0.00",
   priced: true,
+  unpriced: false,
   input_tokens: 0,
   output_tokens: 0,
   cached_input_tokens: 0,

@@ -30,8 +30,9 @@ model McpAgentToken {
   revokedAt    DateTime?
   expiresAt    DateTime?
 
-  Proposals     PackageProposal[]
-  Conversations Conversation[]
+  Proposals          PackageProposal[]
+  Conversations      Conversation[]
+  UsageLedgerEntries UsageLedger[]
 
   @@index([userId, revokedAt])
   @@index([expiresAt])
@@ -57,8 +58,9 @@ model McpGrant {
   lastUsedAt   DateTime?
   revokedAt    DateTime?
 
-  Proposals     PackageProposal[]
-  Conversations Conversation[]
+  Proposals          PackageProposal[]
+  Conversations      Conversation[]
+  UsageLedgerEntries UsageLedger[]
 
   @@unique([userId, clientId, referenceId])
   @@index([userId, revokedAt])

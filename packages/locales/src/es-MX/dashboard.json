@@ -104,6 +104,12 @@
       "expires": "Vence",
       "noExpiry": "No vence"
     },
+    "spend": {
+      "none": "Este mes (UTC): —",
+      "priced": "Este mes (UTC): {{amount}} ({{questions}})",
+      "partial": "Este mes (UTC): ≥ {{amount}} ({{questions}}, algunas llamadas sin precio)",
+      "unknown": "Este mes (UTC): Desconocido ({{questions}}, llamadas sin precio)"
+    },
     "expiry": {
       "d7": "7 días",
       "d30": "30 días",
@@ -754,6 +760,7 @@
       "status": "Estado"
     },
     "cost": {
+      "pending": "Pendiente",
       "partial": "≥ {{amount}}, algunas llamadas sin precio",
       "partialShort": "≥ {{amount}}",
       "unknown": "Desconocido, llamadas sin precio",
@@ -902,6 +909,16 @@
       "elapsed": "En ejecución desde hace",
       "steps_one": "{{count}} paso",
       "steps_other": "{{count}} pasos"
+    },
+    "spend": {
+      "loadFailed": "No se pudo cargar tu gasto de este mes.",
+      "questions_one": "{{formatted}} pregunta",
+      "questions_other": "{{formatted}} preguntas",
+      "month": {
+        "priced": "Este mes (UTC): {{amount}} en {{questions}}.",
+        "partial": "Este mes (UTC): ≥ {{amount}} en {{questions}} (algunas llamadas sin precio).",
+        "unknown": "Este mes (UTC): Desconocido en {{questions}} (llamadas sin precio)."
+      }
     },
     "retention": {
       "loadFailed": "No se pudo cargar cuánto tiempo se guardan las conversaciones.",

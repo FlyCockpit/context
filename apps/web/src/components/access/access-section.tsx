@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import { StatusPill } from "@/components/status-pill";
 import { TimeAgo } from "@/components/time-ago";
+import { costCertainty, formatUsdMicros } from "@/lib/conversations";
 
 /** The heading above one Access tab's list: what it is, plus its primary action. */
 export function AccessSectionHeader({
@@ -94,6 +95,33 @@ export function CredentialDates({
           {t("dashboard:access.dates.expires")} <TimeAgo value={expiresAt} />
         </span>
       )}
+    </p>
+  );
+}
+
+export function CredentialMonthSpend({
+  spend,
+}: {
+  spend: { costUsdMicros: number; unpricedCalls: number; questionCount: number };
+}) {
+  const { t, i18n } = useTranslation(["dashboard"]);
+  const number = new Intl.NumberFormat(i18n.language);
+  if (spend.questionCount === 0 && spend.costUsdMicros === 0 && spend.unpricedCalls === 0) {
+    return (
+      <p className="text-xs text-muted-foreground tabular-nums">
+        {t("dashboard:access.spend.none")}
+      </p>
+    );
+  }
+  const amount = formatUsdMicros(spend.costUsdMicros, i18n.language);
+  const certainty = costCertainty(spend.costUsdMicros, spend.unpricedCalls);
+  const questions = t("dashboard:conversations.spend.questions", {
+    count: spend.questionCount,
+    formatted: number.format(spend.questionCount),
+  });
+  return (
+    <p className="text-xs text-muted-foreground tabular-nums">
+      {t(`dashboard:access.spend.${certainty}`, { amount, questions })}
     </p>
   );
 }

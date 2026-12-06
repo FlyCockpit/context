@@ -107,6 +107,7 @@ export function ConversationRow({
               <ConversationCost
                 costUsdMicros={item.totalCostUsdMicros}
                 unpricedCalls={item.totalUnpricedCalls}
+                pending={(run?.iterations ?? 0) === 0}
                 compact
               />
             </span>

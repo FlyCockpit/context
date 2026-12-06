@@ -20,6 +20,7 @@ import {
   AccessRowsSkeleton,
   AccessSectionHeader,
   CredentialDates,
+  CredentialMonthSpend,
   CredentialStatePill,
   RowIcon,
 } from "@/components/access/access-section";
@@ -281,6 +282,7 @@ function ConnectionRow({
           </p>
         ) : null}
         <CredentialDates createdAt={connection.createdAt} lastUsedAt={connection.lastUsedAt} />
+        <CredentialMonthSpend spend={connection.monthSpend} />
         <FlagSwitches
           variant="row"
           subject={label}

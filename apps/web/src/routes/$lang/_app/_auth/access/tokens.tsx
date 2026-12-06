@@ -18,6 +18,7 @@ import {
   AccessRowsSkeleton,
   AccessSectionHeader,
   CredentialDates,
+  CredentialMonthSpend,
   CredentialStatePill,
   RowIcon,
 } from "@/components/access/access-section";
@@ -206,6 +207,7 @@ function TokenRow({
           lastUsedAt={token.lastUsedAt}
           expiresAt={active ? token.expiresAt : undefined}
         />
+        <CredentialMonthSpend spend={token.monthSpend} />
         <FlagSwitches
           variant="row"
           subject={token.name}

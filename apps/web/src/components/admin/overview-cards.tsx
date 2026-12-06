@@ -1,14 +1,21 @@
 import { buttonVariants } from "@cockpit-context/ui/components/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@cockpit-context/ui/components/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@cockpit-context/ui/components/card";
 import { Skeleton } from "@cockpit-context/ui/components/skeleton";
 import { cn } from "@cockpit-context/ui/lib/utils";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, HardDrive, ListChecks, Settings, Users } from "lucide-react";
+import { AlertTriangle, DollarSign, HardDrive, ListChecks, Settings, Users } from "lucide-react";
 import type { ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 
 import { InlineRetry } from "@/components/inline-retry";
+import { costCertainty, formatTokens, formatUsdMicros } from "@/lib/conversations";
 import { formatBytes } from "@/lib/packages";
 import { orpc } from "@/utils/orpc";
 
@@ -134,6 +141,7 @@ export function AdminOverviewCards({ lang }: { lang: string }) {
           </p>
         </div>
       )}
+      <AdminSpendCard spend={data?.spend ?? null} pending={stats.isPending} />
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {cards.map((card) => (
           <Card
@@ -215,5 +223,137 @@ function FigureBlock({
         {figure.detail && <span> · {figure.detail}</span>}
       </p>
     </div>
+  );
+}
+
+type AdminSpendData = NonNullable<
+  Awaited<ReturnType<typeof orpc.adminOverview.stats.call>>["spend"]
+>;
+type AdminSpendWindowData = AdminSpendData["monthUtc"];
+
+/**
+ * Instance-wide spend overview (CTX-06, docs/product.md). Shows UTC calendar
+ * totals across all runs — questions and checkout overview summaries — without
+ * any per-user breakdown.
+ */
+function AdminSpendCard({ spend, pending }: { spend: AdminSpendData | null; pending: boolean }) {
+  const { t, i18n } = useTranslation(["admin"]);
+  const number = new Intl.NumberFormat(i18n.language);
+
+  const formatAmount = (costUsdMicros: number, unpricedCalls: number) => {
+    const amount = formatUsdMicros(costUsdMicros, i18n.language);
+    const certainty = costCertainty(costUsdMicros, unpricedCalls);
+    if (certainty === "priced") return amount;
+    if (certainty === "partial") return t("admin:overview.spend.partialShort", { amount });
+    return t("admin:overview.spend.unknownShort");
+  };
+
+  const windows: Array<{ key: string; label: string; window: AdminSpendWindowData | null }> = [
+    {
+      key: "month",
+      label: t("admin:overview.spend.monthUtc"),
+      window: spend?.monthUtc ?? null,
+    },
+    {
+      key: "today",
+      label: t("admin:overview.spend.todayUtc"),
+      window: spend?.todayUtc ?? null,
+    },
+    {
+      key: "allTime",
+      label: t("admin:overview.spend.allTime"),
+      window: spend?.allTime ?? null,
+    },
+  ];
+
+  return (
+    <Card aria-labelledby="admin-spend-heading">
+      <CardHeader>
+        <CardTitle id="admin-spend-heading" className="flex items-center gap-2 text-base">
+          <DollarSign aria-hidden="true" className="size-4" />
+          {t("admin:overview.spend.title")}
+        </CardTitle>
+        <CardDescription className="text-pretty">
+          {t("admin:overview.spend.description")}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          {windows.map(({ key, label, window }) => (
+            <div key={key} className="space-y-1">
+              <p className="text-xs font-medium text-muted-foreground">{label}</p>
+              {pending ? (
+                <div className="space-y-1.5" aria-hidden="true">
+                  <Skeleton className="h-8 w-28" />
+                  <Skeleton className="h-4 w-36" />
+                </div>
+              ) : window ? (
+                <>
+                  <p className="text-2xl font-semibold tabular-nums">
+                    {formatAmount(window.totalCostUsdMicros, window.unpricedCalls)}
+                  </p>
+                  <p className="text-xs text-muted-foreground tabular-nums">
+                    {t("admin:overview.spend.runs", {
+                      count: window.runCount,
+                      formatted: number.format(window.runCount),
+                    })}
+                    {" · "}
+                    {t("admin:overview.spend.tokens", {
+                      input: formatTokens(window.inputTokens, i18n.language),
+                      output: formatTokens(window.outputTokens, i18n.language),
+                    })}
+                  </p>
+                </>
+              ) : (
+                <p aria-hidden="true" className="text-2xl font-semibold text-muted-foreground">
+                  –
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {pending ? (
+          <div className="border-t pt-3" aria-hidden="true">
+            <Skeleton className="h-4 w-72 max-w-full" />
+          </div>
+        ) : spend ? (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t pt-3 text-xs text-muted-foreground tabular-nums">
+            <span>
+              {t("admin:overview.spend.breakdownQuestions", {
+                amount: formatAmount(
+                  spend.monthUtc.questionsCostUsdMicros,
+                  spend.monthUtc.questionsUnpricedCalls,
+                ),
+                questions: t("admin:overview.spend.questionsCount", {
+                  count: spend.monthUtc.questionCount,
+                  formatted: number.format(spend.monthUtc.questionCount),
+                }),
+              })}
+            </span>
+            <span>
+              {t("admin:overview.spend.breakdownSummaries", {
+                amount: formatAmount(
+                  spend.monthUtc.summaryCostUsdMicros,
+                  spend.monthUtc.summaryUnpricedCalls,
+                ),
+                runs: t("admin:overview.spend.runs", {
+                  count: spend.monthUtc.summaryRunCount,
+                  formatted: number.format(spend.monthUtc.summaryRunCount),
+                }),
+              })}
+            </span>
+            {spend.allTime.unpricedCalls > 0 ? (
+              <span>
+                {t("admin:overview.spend.unpricedCalls", {
+                  count: spend.allTime.unpricedCalls,
+                  formatted: number.format(spend.allTime.unpricedCalls),
+                })}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
   );
 }

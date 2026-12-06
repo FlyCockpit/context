@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { ConversationCost } from "@/components/conversations/conversation-cost";
 
 async function render(
-  props: { costUsdMicros: number; unpricedCalls: number; compact?: boolean },
+  props: { costUsdMicros: number; unpricedCalls: number; compact?: boolean; pending?: boolean },
   lng = "en-US",
 ): Promise<string> {
   const i18n = createInstance();
@@ -52,6 +52,13 @@ describe("ConversationCost", () => {
     expect(html).toContain('title="≥ $0.0418, some calls unpriced"');
     expect(html).toContain('<span aria-hidden="true">≥ $0.0418</span>');
     expect(html).toContain('<span class="sr-only">≥ $0.0418, some calls unpriced</span>');
+  });
+
+  it("shows a dash with Pending screen-reader label instead of $0.00 before first model call", async () => {
+    const html = await render({ costUsdMicros: 0, unpricedCalls: 0, pending: true });
+    expect(html).toContain('<span aria-hidden="true">—</span>');
+    expect(html).toContain('<span class="sr-only">Pending</span>');
+    expect(html).not.toContain("$0.00");
   });
 
   it("is translated in es-MX", async () => {

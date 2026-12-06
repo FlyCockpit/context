@@ -50,7 +50,18 @@ function conversation(status: Status): ConversationDetail {
     lastActivityAt: NOW,
     ongoing: live,
     totalCostUsdMicros: 0,
+    totalCostUsdFormatted: "$0.00",
+    totalUnpriced: false,
     totalUnpricedCalls: 0,
+    usage: {
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedInputTokens: 0,
+      costUsdMicros: 0,
+      costUsdFormatted: "$0.00",
+      unpriced: false,
+      unpricedCalls: 0,
+    },
     latestRun: null,
     truncated: false,
     runs: [
@@ -75,6 +86,8 @@ function conversation(status: Status): ConversationDetail {
           outputTokens: 0,
           cachedInputTokens: 0,
           costUsdMicros: 0,
+          costUsdFormatted: "$0.00",
+          unpriced: false,
           unpricedCalls: 0,
         },
         turns: [

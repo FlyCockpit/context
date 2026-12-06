@@ -130,6 +130,7 @@ export function ConversationHeader({
             <ConversationCost
               costUsdMicros={totals.costUsdMicros}
               unpricedCalls={totals.unpricedCalls}
+              pending={live && (main?.iterations ?? 0) === 0}
             />
             {" · "}
             {t("dashboard:conversation.header.tokens", {

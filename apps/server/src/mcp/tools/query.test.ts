@@ -48,7 +48,9 @@ const PRICED_SPEND: QuerySpend = {
 
 const PRICED_USAGE = {
   cost_usd_micros: 1_234_500,
+  cost_usd_formatted: "$1.23",
   priced: true,
+  unpriced: false,
   input_tokens: 12_000,
   output_tokens: 3_400,
   cached_input_tokens: 8_000,
@@ -57,7 +59,9 @@ const PRICED_USAGE = {
 
 const NO_SPEND = {
   cost_usd_micros: 0,
+  cost_usd_formatted: "$0.00",
   priced: true,
+  unpriced: false,
   input_tokens: 0,
   output_tokens: 0,
   cached_input_tokens: 0,
@@ -843,18 +847,28 @@ describe("query usage", () => {
     });
     expect(result).toMatchObject({
       status: "completed",
-      usage: { ...PRICED_USAGE, cost_usd_micros: null, priced: false },
+      usage: {
+        ...PRICED_USAGE,
+        cost_usd_micros: null,
+        cost_usd_formatted: null,
+        priced: false,
+        unpriced: true,
+      },
     });
   });
 
   it("treats a partly priced query as unknown: its priced cost is only a lower bound", () => {
     expect(queryUsage({ ...PRICED_SPEND, unpricedCalls: 1 })).toMatchObject({
       cost_usd_micros: null,
+      cost_usd_formatted: null,
       priced: false,
+      unpriced: true,
     });
     expect(queryUsage({ ...PRICED_SPEND, costUsdMicros: 0 })).toMatchObject({
       cost_usd_micros: 0,
+      cost_usd_formatted: "$0.00",
       priced: true,
+      unpriced: false,
     });
   });
 
@@ -1003,7 +1017,9 @@ describe("query usage", () => {
     expect(spend).not.toBeNull();
     expect(spend && queryUsage(spend)).toEqual({
       cost_usd_micros: null,
+      cost_usd_formatted: null,
       priced: false,
+      unpriced: true,
       input_tokens: 500,
       output_tokens: 50,
       cached_input_tokens: 0,

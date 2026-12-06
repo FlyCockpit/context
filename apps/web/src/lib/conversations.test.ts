@@ -33,6 +33,8 @@ const USAGE = {
   outputTokens: 20,
   cachedInputTokens: 0,
   costUsdMicros: 1_500,
+  costUsdFormatted: "$0.0015",
+  unpriced: false,
   unpricedCalls: 0,
 };
 
@@ -82,7 +84,10 @@ function detail(
     lastActivityAt: NOW,
     ongoing: false,
     totalCostUsdMicros: 1_500,
+    totalCostUsdFormatted: "$0.0015",
+    totalUnpriced: false,
     totalUnpricedCalls: 0,
+    usage: USAGE,
     latestRun: null,
     runs,
     truncated: false,
@@ -832,8 +837,10 @@ describe("render comparators", () => {
 });
 
 describe("display helpers", () => {
-  it("formats micro-dollars with four decimals below a dollar", () => {
+  it("formats micro-dollars with fixed four decimals below a dollar and two above", () => {
     expect(formatUsdMicros(1_234, "en-US")).toBe("$0.0012");
+    expect(formatUsdMicros(2_000, "en-US")).toBe("$0.0020");
+    expect(formatUsdMicros(4_400, "en-US")).toBe("$0.0044");
     expect(formatUsdMicros(0, "en-US")).toBe("$0.00");
     expect(formatUsdMicros(12_340_000, "en-US")).toBe("$12.34");
   });
@@ -846,7 +853,7 @@ describe("display helpers", () => {
       new Intl.NumberFormat("de-DE", {
         style: "currency",
         currency: "USD",
-        minimumFractionDigits: 2,
+        minimumFractionDigits: 4,
         maximumFractionDigits: 4,
       }).format(0.001234),
     );

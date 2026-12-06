@@ -32,6 +32,7 @@ const db = prisma as unknown as {
   backgroundJob: { count: MockInstance; findMany: MockInstance };
   sshKey: { findMany: MockInstance };
   knownHost: { findMany: MockInstance };
+  usageLedger: { groupBy: MockInstance; findMany: MockInstance };
 };
 
 function client(context = adminContext()) {
@@ -43,6 +44,7 @@ describe("adminOverviewRouter.stats", () => {
     vi.clearAllMocks();
     db.sshKey.findMany.mockResolvedValue([]);
     db.knownHost.findMany.mockResolvedValue([]);
+    db.usageLedger.groupBy.mockResolvedValue([]);
   });
 
   it("is 404-hidden from anonymous callers and regular users", async () => {
@@ -53,6 +55,7 @@ describe("adminOverviewRouter.stats", () => {
     }
     expect(db.user.count).not.toHaveBeenCalled();
     expect(db.backgroundJob.count).not.toHaveBeenCalled();
+    expect(db.usageLedger.groupBy).not.toHaveBeenCalled();
     expect(repos.totalStorageBytes).not.toHaveBeenCalled();
     expect(isSignupOpen).not.toHaveBeenCalled();
   });
@@ -64,12 +67,37 @@ describe("adminOverviewRouter.stats", () => {
     db.backgroundJob.count.mockResolvedValue(3);
     vi.mocked(isSignupOpen).mockResolvedValue(true);
 
+    const emptySpendWindow = {
+      totalCostUsdMicros: 0,
+      totalCostUsdFormatted: "$0.00",
+      unpriced: false,
+      unpricedCalls: 0,
+      runCount: 0,
+      questionCount: 0,
+      questionsCostUsdMicros: 0,
+      questionsCostUsdFormatted: "$0.00",
+      questionsUnpricedCalls: 0,
+      questionsRunCount: 0,
+      summaryCostUsdMicros: 0,
+      summaryCostUsdFormatted: "$0.00",
+      summaryUnpricedCalls: 0,
+      summaryRunCount: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedInputTokens: 0,
+    };
+
     await expect(client().stats()).resolves.toEqual({
       users: { active: 7, archived: 2 },
       storage: { totalBytes: 5_000, capBytes: 20_000_000_000 },
       jobs: { failed: 3 },
       settings: { signupOpen: true },
       weakRsaKeys: { sshKeys: 0, knownHosts: 0 },
+      spend: {
+        todayUtc: emptySpendWindow,
+        monthUtc: emptySpendWindow,
+        allTime: emptySpendWindow,
+      },
     });
 
     // Same definitions as the Users page filters and the Jobs page `failed` filter.
@@ -78,9 +106,13 @@ describe("adminOverviewRouter.stats", () => {
     });
     expect(db.user.count).toHaveBeenCalledWith({ where: { banned: true } });
     expect(db.backgroundJob.count).toHaveBeenCalledWith({ where: { status: "failed" } });
-    // Bounded: aggregates only, no unbounded list reads.
+    // Bounded: aggregates only, no unbounded list reads and no per-user spend breakdown.
     expect(db.user.findMany).not.toHaveBeenCalled();
     expect(db.backgroundJob.findMany).not.toHaveBeenCalled();
+    expect(db.usageLedger.findMany).not.toHaveBeenCalled();
+    for (const call of db.usageLedger.groupBy.mock.calls) {
+      expect(call[0]?.by).toEqual(["kind"]);
+    }
   });
 
   it("counts stored RSA keys under 2048 bits by keyset pages of RSA rows only", async () => {

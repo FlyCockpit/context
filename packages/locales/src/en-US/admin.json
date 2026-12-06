@@ -79,6 +79,24 @@
       "signupOpen": "Open",
       "signupClosed": "Closed"
     },
+    "spend": {
+      "title": "Spend",
+      "description": "Instance-wide model spend in UTC. Includes deleted conversations and accounts; no per-user breakdown.",
+      "monthUtc": "This month (UTC)",
+      "todayUtc": "Today (UTC)",
+      "allTime": "All time",
+      "runs_one": "{{formatted}} run",
+      "runs_other": "{{formatted}} runs",
+      "tokens": "{{input}} in / {{output}} out",
+      "questionsCount_one": "{{formatted}} question",
+      "questionsCount_other": "{{formatted}} questions",
+      "breakdownQuestions": "This month (UTC): {{amount}} across {{questions}}",
+      "breakdownSummaries": "Overview summaries: {{amount}} ({{runs}})",
+      "unpricedCalls_one": "{{formatted}} unpriced call all time",
+      "unpricedCalls_other": "{{formatted}} unpriced calls all time",
+      "partialShort": "≥ {{amount}}",
+      "unknownShort": "Unknown"
+    },
     "review": "Review"
   },
   "setupBanner": {

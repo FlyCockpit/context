@@ -1,6 +1,9 @@
 import type { AppRouterClient } from "@cockpit-context/api/routers/index";
+import { costCertainty, formatApiUsdMicros, formatUsdMicros } from "@cockpit-context/config/spend";
 
 import { describeResolvedFrom } from "./packages";
+
+export { costCertainty, formatUsdMicros };
 
 /**
  * Client-side model of the conversation screens (docs/product.md): the live view state folded from `conversations.watch`, the
@@ -90,6 +93,8 @@ const ZERO_USAGE: RunUsage = {
   outputTokens: 0,
   cachedInputTokens: 0,
   costUsdMicros: 0,
+  costUsdFormatted: "$0.00",
+  unpriced: false,
   unpricedCalls: 0,
 };
 
@@ -128,6 +133,24 @@ function runFromDetail(run: DetailRun): RunView {
     failure: run.failure,
     createdAt: new Date(run.createdAt).getTime(),
     helperIndex: run.helperIndex,
+  };
+}
+
+function toRunUsage(usage: {
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  costUsdMicros: number;
+  unpricedCalls: number;
+}): RunUsage {
+  return {
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    cachedInputTokens: usage.cachedInputTokens,
+    costUsdMicros: usage.costUsdMicros,
+    costUsdFormatted: formatApiUsdMicros(usage.costUsdMicros, usage.unpricedCalls),
+    unpriced: usage.unpricedCalls > 0,
+    unpricedCalls: usage.unpricedCalls,
   };
 }
 
@@ -173,7 +196,7 @@ function stateFromSnapshot(event: SnapshotEvent): ConversationViewState {
       phase: current.phase,
       phaseDetail: current.phaseDetail,
       iterations: Math.max(view.iterations, current.iterations),
-      usage: current.usage,
+      usage: toRunUsage(current.usage),
       partial: current.partial,
     };
   });
@@ -187,7 +210,7 @@ function stateFromSnapshot(event: SnapshotEvent): ConversationViewState {
       phase: current.phase,
       phaseDetail: current.phaseDetail,
       iterations: current.iterations,
-      usage: current.usage,
+      usage: toRunUsage(current.usage),
       partial: current.partial,
     });
   }
@@ -294,7 +317,7 @@ export function applyWatchEvent(
       return updateRun(state, event.runId, event.parentRunId ?? null, (run) => ({
         ...run,
         iterations: event.iterations,
-        usage: event.usage,
+        usage: toRunUsage(event.usage),
       }));
     case "helper.started":
       return updateRun(state, event.runId, event.parentRunId, (run) => ({
@@ -341,7 +364,7 @@ export function latestMainRun(state: ConversationViewState): RunView | null {
 
 /** Usage over every run of the conversation (helpers included). */
 export function conversationTotals(state: ConversationViewState): RunUsage {
-  return state.runs.reduce<RunUsage>(
+  const totals = state.runs.reduce(
     (sum, run) => ({
       inputTokens: sum.inputTokens + run.usage.inputTokens,
       outputTokens: sum.outputTokens + run.usage.outputTokens,
@@ -350,11 +373,14 @@ export function conversationTotals(state: ConversationViewState): RunUsage {
       unpricedCalls: sum.unpricedCalls + run.usage.unpricedCalls,
     }),
     {
-      ...ZERO_USAGE,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedInputTokens: 0,
       costUsdMicros: state.unloadedCostUsdMicros,
       unpricedCalls: state.unloadedUnpricedCalls,
     },
   );
+  return toRunUsage(totals);
 }
 
 export type ComposerMode =
@@ -987,49 +1013,18 @@ export function conversationVersion(item: {
 
 /**
  * Number formatters are costly to build and these run per row per second (the
- * live list ticks) and per watch event, so each locale + variant is built once.
+ * live list ticks) and per watch event, so each locale formatter is built once.
  */
-const NUMBER_FORMATTERS = new Map<string, Intl.NumberFormat>();
-
-type NumberFormatVariant = "usd2" | "usd4" | "tokens";
-
-const NUMBER_FORMAT_OPTIONS: Record<NumberFormatVariant, Intl.NumberFormatOptions> = {
-  usd2: { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 },
-  usd4: { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 4 },
-  tokens: { notation: "compact", maximumFractionDigits: 1 },
-};
-
-function numberFormatter(locale: string, variant: NumberFormatVariant): Intl.NumberFormat {
-  const key = `${locale}\u0000${variant}`;
-  let formatter = NUMBER_FORMATTERS.get(key);
-  if (!formatter) {
-    formatter = new Intl.NumberFormat(locale, NUMBER_FORMAT_OPTIONS[variant]);
-    NUMBER_FORMATTERS.set(key, formatter);
-  }
-  return formatter;
-}
-
-/** `1234` micro-dollars → `$0.0012`: four decimals below a dollar, two above. */
-export function formatUsdMicros(micros: number, locale: string): string {
-  const usd = Math.max(0, micros) / 1_000_000;
-  return numberFormatter(locale, usd > 0 && usd < 1 ? "usd4" : "usd2").format(usd);
-}
-
-/**
- * How much of a cost is known. Any unpriced model call makes the total a
- * lower bound (`partial`), or wholly `unknown` when nothing was priced; it is
- * never shown as a plain total.
- */
-export type CostCertainty = "priced" | "partial" | "unknown";
-
-export function costCertainty(costUsdMicros: number, unpricedCalls: number): CostCertainty {
-  if (unpricedCalls <= 0) return "priced";
-  return costUsdMicros > 0 ? "partial" : "unknown";
-}
+const TOKEN_FORMATTERS = new Map<string, Intl.NumberFormat>();
 
 /** `12345` → `12K` (compact, in the active locale). */
 export function formatTokens(count: number, locale: string): string {
-  return numberFormatter(locale, "tokens").format(Math.max(0, count));
+  let formatter = TOKEN_FORMATTERS.get(locale);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 });
+    TOKEN_FORMATTERS.set(locale, formatter);
+  }
+  return formatter.format(Math.max(0, count));
 }
 
 /** Milliseconds → `0:42`, `12:05`, `1:02:03`. */

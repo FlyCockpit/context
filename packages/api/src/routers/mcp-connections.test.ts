@@ -25,6 +25,7 @@ const db = prisma as unknown as {
   oauthAccessToken: { deleteMany: MockInstance };
   oauthRefreshToken: { deleteMany: MockInstance };
   oauthConsent: { deleteMany: MockInstance };
+  usageLedger: { groupBy: MockInstance };
   $transaction: MockInstance;
 };
 
@@ -51,6 +52,7 @@ function client(context = sessionContext({ id: "user-a" })) {
 describe("mcpConnectionsRouter", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    db.usageLedger.groupBy.mockResolvedValue([]);
     db.$transaction.mockImplementation(async (work: unknown) =>
       typeof work === "function" ? work(db) : Promise.all(work as Promise<unknown>[]),
     );
@@ -70,6 +72,42 @@ describe("mcpConnectionsRouter", () => {
     expect(args.select).not.toHaveProperty("referenceId");
     expect(result.items[0]).not.toHaveProperty("referenceId");
     expect(result.items[0]?.state).toBe("active");
+    expect(result.items[0]?.monthSpend).toEqual({
+      costUsdMicros: 0,
+      costUsdFormatted: "$0.00",
+      unpriced: false,
+      unpricedCalls: 0,
+      questionCount: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+    });
+  });
+
+  it("attaches bounded UTC month spend per listed OAuth connection", async () => {
+    db.mcpGrant.findMany.mockResolvedValue([grantRow({ id: "grant-1" })]);
+    db.usageLedger.groupBy.mockResolvedValue([
+      {
+        mcpGrantId: "grant-1",
+        kind: "MAIN",
+        _sum: {
+          runDelta: 2,
+          costUsdMicros: 2_000,
+          unpricedCalls: 0,
+          inputTokens: 800,
+          outputTokens: 200,
+        },
+      },
+    ]);
+    const result = await client().list({});
+    expect(result.items[0]?.monthSpend).toEqual({
+      costUsdMicros: 2_000,
+      costUsdFormatted: "$0.0020",
+      unpriced: false,
+      unpricedCalls: 0,
+      questionCount: 2,
+      inputTokens: 800,
+      outputTokens: 200,
+    });
   });
 
   it("updates flags; auto-approve needs propose", async () => {

@@ -190,3 +190,47 @@ model RunTurn {
   @@unique([runId, seq])
   @@map("run_turn")
 }
+
+/// Durable append-only usage ledger written whenever an AgentRun records usage
+/// or finishes (docs/product.md). Survives conversation deletion, retention
+/// pruning and user/credential deletion (`SetNull`) so UTC calendar totals and
+/// admin instance-wide spend remain accurate.
+model UsageLedger {
+  id                String              @id @default(cuid(2))
+  createdAt         DateTime            @default(now())
+  /// Immutable UTC timestamp when this usage delta was recorded (drives today/month UTC windows).
+  recordedAt        DateTime            @default(now())
+  /// AgentRun that generated this usage entry; no cascading FK so entries survive conversation delete.
+  runId             String
+  /// 0-based append-only sequence per run (0 = first entry / backfill, 1+ = subsequent usage deltas).
+  entrySeq          Int                 @default(0)
+  /// 1 on the run's first entry (`entrySeq = 0`), 0 on later delta entries so bounded `groupBy` sums count each run once.
+  runDelta          Int                 @default(1)
+  /// Nullable so deleting a user preserves instance-wide spend history.
+  ownerId           String?
+  Owner             User?               @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  /// Nullable MCP credential links for per-token / per-OAuth-connection spend.
+  mcpAgentTokenId   String?
+  McpAgentToken     McpAgentToken?      @relation(fields: [mcpAgentTokenId], references: [id], onDelete: SetNull)
+  mcpGrantId        String?
+  McpGrant          McpGrant?           @relation(fields: [mcpGrantId], references: [id], onDelete: SetNull)
+  /// Conversation origin (MCP or WEB); null for SUMMARY runs.
+  origin            ConversationOrigin?
+  kind              AgentRunKind
+  inputTokens       Int                 @default(0)
+  outputTokens      Int                 @default(0)
+  cachedInputTokens Int                 @default(0)
+  /// Cost delta in millionths of a US dollar (integer minor units, never Float).
+  costUsdMicros     Int                 @default(0)
+  /// Unpriced model call delta whose provider reported no cost.
+  unpricedCalls     Int                 @default(0)
+
+  @@unique([runId, entrySeq])
+  @@index([recordedAt])
+  @@index([kind, recordedAt])
+  @@index([ownerId, recordedAt])
+  @@index([ownerId, kind, recordedAt])
+  @@index([mcpAgentTokenId, recordedAt])
+  @@index([mcpGrantId, recordedAt])
+  @@map("usage_ledger")
+}

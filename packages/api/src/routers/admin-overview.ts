@@ -9,6 +9,7 @@ import {
 
 import { adminOr404Procedure } from "../index";
 import { forEachPage, keysetWhere } from "../lib/pagination";
+import { getAdminSpendSummary } from "../lib/spend";
 
 /** Rows per page of the weak-key scans; only `ssh-rsa` rows are read. */
 const WEAK_KEY_SCAN_PAGE = 500;
@@ -58,7 +59,7 @@ async function countWeakRsaKeys(): Promise<{ sshKeys: number; knownHosts: number
  */
 export const adminOverviewRouter = {
   stats: adminOr404Procedure.handler(async () => {
-    const [activeUsers, archivedUsers, totalBytes, failedJobs, signupOpen, weakRsaKeys] =
+    const [activeUsers, archivedUsers, totalBytes, failedJobs, signupOpen, weakRsaKeys, spend] =
       await Promise.all([
         // Same split as the Users page's `active` / `archived` filters (users.list).
         prisma.user.count({ where: { OR: [{ banned: false }, { banned: null }] } }),
@@ -71,6 +72,8 @@ export const adminOverviewRouter = {
         isSignupOpen(),
         // Counts only: owners see which of their own keys these are.
         countWeakRsaKeys(),
+        // Instance-wide durable spend totals only (no per-user breakdown).
+        getAdminSpendSummary(),
       ]);
     return {
       users: { active: activeUsers, archived: archivedUsers },
@@ -78,6 +81,7 @@ export const adminOverviewRouter = {
       jobs: { failed: failedJobs },
       settings: { signupOpen },
       weakRsaKeys,
+      spend,
     };
   }),
 };

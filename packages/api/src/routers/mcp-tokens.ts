@@ -19,6 +19,7 @@ import { createProcedureBudget } from "../lib/procedure-budget";
 import { cockpitContextRateBudget } from "../lib/rate-budgets";
 import { entityId, shortText } from "../lib/schemas";
 import { isSerializationFailure } from "../lib/serializable";
+import { type CredentialMonthSpend, getTokenMonthSpend, ZERO_CREDENTIAL_SPEND } from "../lib/spend";
 
 /**
  * MCP API tokens (docs/mcp.md). ⚠️ Dangerous row: the plaintext
@@ -95,7 +96,11 @@ function tokenState(row: McpTokenRow, now: Date): "active" | "revoked" | "expire
   return "active";
 }
 
-function serializeToken(row: McpTokenRow, now = new Date()) {
+function serializeToken(
+  row: McpTokenRow,
+  now = new Date(),
+  monthSpend: CredentialMonthSpend = ZERO_CREDENTIAL_SPEND,
+) {
   return {
     id: row.id,
     createdAt: row.createdAt,
@@ -108,6 +113,7 @@ function serializeToken(row: McpTokenRow, now = new Date()) {
     revokedAt: row.revokedAt,
     expiresAt: row.expiresAt,
     state: tokenState(row, now),
+    monthSpend,
   };
 }
 
@@ -125,8 +131,15 @@ export const mcpTokensRouter = {
     });
     const page = cursorPage(rows, input.limit, "createdAt");
     const now = new Date();
+    const spendByToken = await getTokenMonthSpend(
+      context.session.user.id,
+      page.items.map((row) => row.id),
+      now,
+    );
     return {
-      items: page.items.map((row) => serializeToken(row, now)),
+      items: page.items.map((row) =>
+        serializeToken(row, now, spendByToken.get(row.id) ?? ZERO_CREDENTIAL_SPEND),
+      ),
       nextCursor: page.nextCursor,
     };
   }),

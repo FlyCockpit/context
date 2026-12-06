@@ -13,12 +13,22 @@ export function ConversationCost({
   costUsdMicros,
   unpricedCalls,
   compact = false,
+  pending = false,
 }: {
   costUsdMicros: number;
   unpricedCalls: number;
   compact?: boolean;
+  pending?: boolean;
 }) {
   const { t, i18n } = useTranslation(["dashboard"]);
+  if (pending && costUsdMicros === 0 && unpricedCalls === 0) {
+    return (
+      <span title={t("dashboard:conversation.cost.pending")}>
+        <span aria-hidden="true">—</span>
+        <span className="sr-only">{t("dashboard:conversation.cost.pending")}</span>
+      </span>
+    );
+  }
   const amount = formatUsdMicros(costUsdMicros, i18n.language);
   const certainty = costCertainty(costUsdMicros, unpricedCalls);
   if (certainty === "priced") return <>{amount}</>;

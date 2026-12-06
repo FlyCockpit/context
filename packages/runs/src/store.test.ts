@@ -28,6 +28,7 @@ const db = prisma as unknown as {
   checkoutLease: { upsert: Fn; deleteMany: Fn; updateMany: Fn };
   checkout: { updateMany: Fn; findFirst: Fn; findUnique: Fn };
   user: { findUnique: Fn };
+  usageLedger: { aggregate: Fn; create: Fn };
   checkoutSummaryOverride: { findUnique: Fn; deleteMany: Fn; updateMany: Fn };
   backgroundJob: { findMany: Fn };
   $transaction: Fn;
@@ -36,6 +37,21 @@ const db = prisma as unknown as {
 beforeEach(() => {
   vi.clearAllMocks();
   db.checkoutLease.updateMany.mockResolvedValue({ count: 0 });
+  db.$transaction.mockImplementation(async (work: unknown) =>
+    typeof work === "function" ? work(db) : work,
+  );
+  db.usageLedger.aggregate.mockResolvedValue({
+    _count: { _all: 0 },
+    _max: { entrySeq: null },
+    _sum: {
+      inputTokens: null,
+      outputTokens: null,
+      cachedInputTokens: null,
+      costUsdMicros: null,
+      unpricedCalls: null,
+    },
+  });
+  db.usageLedger.create.mockResolvedValue({ id: "ul-default" });
 });
 
 describe("prismaRunStore", () => {
@@ -184,13 +200,43 @@ describe("prismaRunStore", () => {
     await expect(prismaRunStore.acquireLease("r1", "k1", new Date())).resolves.toBe(true);
   });
 
-  it("releases leases by run and recovers orphans in one transaction", async () => {
-    db.checkout.updateMany.mockReturnValueOnce("summary-op");
-    db.checkoutLease.deleteMany.mockReturnValue("delete-op");
-    db.agentRun.updateMany.mockReturnValue("update-op");
-    db.$transaction.mockResolvedValue([{ count: 1 }, { count: 3 }, { count: 2 }]);
-    await expect(prismaRunStore.interruptOrphanRuns(new Date(), ["live1"])).resolves.toBe(2);
-    expect(db.$transaction).toHaveBeenCalledWith(["summary-op", "delete-op", "update-op"]);
+  it("releases leases by run and recovers orphans in bounded transactional batches with ledger capture", async () => {
+    const finishedAt = new Date("2026-12-06T12:00:00.000Z");
+    db.agentRun.findMany.mockResolvedValueOnce([{ id: "o1" }, { id: "o2" }]);
+    db.checkout.updateMany.mockResolvedValueOnce({ count: 1 });
+    db.checkoutLease.deleteMany.mockResolvedValue({ count: 3 });
+    db.agentRun.updateManyAndReturn.mockResolvedValueOnce([
+      {
+        id: "o1",
+        ownerId: "u1",
+        kind: "MAIN",
+        status: "INTERRUPTED",
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        costUsdMicros: 0,
+        unpricedCalls: 0,
+        finishedAt,
+        updatedAt: finishedAt,
+        Conversation: { origin: "WEB", mcpAgentTokenId: null, mcpGrantId: null },
+      },
+      {
+        id: "o2",
+        ownerId: "u1",
+        kind: "SUMMARY",
+        status: "INTERRUPTED",
+        inputTokens: 300,
+        outputTokens: 50,
+        cachedInputTokens: 0,
+        costUsdMicros: 900,
+        unpricedCalls: 0,
+        finishedAt,
+        updatedAt: finishedAt,
+        Conversation: null,
+      },
+    ]);
+    await expect(prismaRunStore.interruptOrphanRuns(finishedAt, ["live1"])).resolves.toBe(2);
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
     // A summary left PENDING by an interrupted SUMMARY run can be requested again.
     expect(db.checkout.updateMany.mock.calls[0]?.[0]).toEqual({
       where: {
@@ -199,28 +245,62 @@ describe("prismaRunStore", () => {
           some: {
             kind: "SUMMARY",
             status: { in: ["QUEUED", "RUNNING"] },
-            id: { notIn: ["live1"] },
+            id: { in: ["o1", "o2"] },
           },
         },
       },
       data: { summaryStatus: "NONE" },
     });
     expect(db.checkoutLease.deleteMany.mock.calls[0]?.[0]).toEqual({
+      where: { runId: { in: ["o1", "o2"] } },
+    });
+    expect(db.checkoutLease.deleteMany.mock.calls[1]?.[0]).toEqual({
       where: { runId: { notIn: ["live1"] } },
     });
-    expect(db.agentRun.updateMany.mock.calls[0]?.[0].where).toEqual({
+    expect(db.agentRun.updateManyAndReturn.mock.calls[0]?.[0].where).toEqual({
+      id: { in: ["o1", "o2"] },
       status: { in: ["QUEUED", "RUNNING"] },
-      id: { notIn: ["live1"] },
+    });
+    expect(db.usageLedger.create).toHaveBeenCalledTimes(2);
+    expect(db.usageLedger.create.mock.calls[0]?.[0].data).toMatchObject({
+      runId: "o1",
+      entrySeq: 0,
+      runDelta: 1,
+      costUsdMicros: 0,
+    });
+    expect(db.usageLedger.create.mock.calls[1]?.[0].data).toMatchObject({
+      runId: "o2",
+      entrySeq: 0,
+      runDelta: 1,
+      kind: "SUMMARY",
+      costUsdMicros: 900,
     });
 
     db.checkoutLease.deleteMany.mockResolvedValue({ count: 1 });
     await prismaRunStore.releaseLeases("r1");
-    expect(db.checkoutLease.deleteMany.mock.calls[1]?.[0]).toEqual({ where: { runId: "r1" } });
+    expect(db.checkoutLease.deleteMany.mock.calls[2]?.[0]).toEqual({ where: { runId: "r1" } });
   });
 
-  it("finishes a run only while it is still queued or running", async () => {
-    db.agentRun.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
-    const finishedAt = new Date();
+  it("finishes a run atomically only while it is still queued or running", async () => {
+    const finishedAt = new Date("2026-12-06T12:10:00.000Z");
+    db.agentRun.updateManyAndReturn
+      .mockResolvedValueOnce([
+        {
+          id: "r1",
+          ownerId: "u1",
+          kind: "MAIN",
+          status: "FAILED",
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedInputTokens: 0,
+          costUsdMicros: 0,
+          unpricedCalls: 0,
+          finishedAt,
+          updatedAt: finishedAt,
+          Conversation: { origin: "WEB", mcpAgentTokenId: null, mcpGrantId: null },
+        },
+      ])
+      .mockResolvedValueOnce([]);
     await expect(
       prismaRunStore.finishRunIfActive("r1", {
         status: "failed",
@@ -228,12 +308,15 @@ describe("prismaRunStore", () => {
         finishedAt,
       }),
     ).resolves.toBe(true);
-    expect(db.agentRun.updateMany.mock.calls[0]?.[0]).toEqual({
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    expect(db.agentRun.updateManyAndReturn.mock.calls[0]?.[0]).toMatchObject({
       where: { id: "r1", status: { in: ["QUEUED", "RUNNING"] } },
       data: { status: "FAILED", stopReason: "engine-error", finishedAt },
     });
-    // Already terminal: nothing is overwritten.
+    expect(db.usageLedger.create).toHaveBeenCalledTimes(1);
+    // Already terminal: nothing is overwritten and no ledger entry is added.
     await expect(prismaRunStore.finishRunIfActive("r1", { status: "failed" })).resolves.toBe(false);
+    expect(db.usageLedger.create).toHaveBeenCalledTimes(1);
   });
 
   it("closes only the run's still-active helpers", async () => {
@@ -247,10 +330,10 @@ describe("prismaRunStore", () => {
         finishedAt,
       }),
     ).resolves.toEqual(["h1", "h2"]);
-    expect(db.agentRun.updateManyAndReturn.mock.calls[0]?.[0]).toEqual({
+    expect(db.agentRun.updateManyAndReturn.mock.calls[0]?.[0]).toMatchObject({
       where: { parentRunId: "r1", kind: "HELPER", status: { in: ["QUEUED", "RUNNING"] } },
       data: { status: "INTERRUPTED", stopReason: "interrupted", error: null, finishedAt },
-      select: { id: true },
+      select: expect.objectContaining({ id: true, ownerId: true, kind: true }),
     });
   });
 
@@ -504,14 +587,43 @@ describe("prismaRunStore: background resolution and the stale sweep", () => {
     });
   });
 
-  it("sweeps only old, non-live MAIN and SUMMARY rows, with their leases, in one batch", async () => {
+  it("sweeps only old, non-live MAIN and SUMMARY rows, with their leases and ledger capture, in one batch", async () => {
+    const cutoff = new Date("2026-11-23T00:00:00Z");
+    const at = new Date("2026-11-23T00:05:00Z");
     db.agentRun.findMany.mockResolvedValue([
       { id: "old-1", ownerId: "u", conversationId: "c1", parentRunId: null, kind: "MAIN" },
       { id: "old-2", ownerId: "u", conversationId: null, parentRunId: null, kind: "SUMMARY" },
     ]);
-    db.$transaction.mockImplementation(async () => [{ count: 0 }, { count: 1 }, { count: 2 }]);
-    const cutoff = new Date("2026-11-23T00:00:00Z");
-    const at = new Date("2026-11-23T00:05:00Z");
+    db.agentRun.updateManyAndReturn.mockResolvedValueOnce([
+      {
+        id: "old-1",
+        ownerId: "u",
+        kind: "MAIN",
+        status: "INTERRUPTED",
+        inputTokens: 100,
+        outputTokens: 20,
+        cachedInputTokens: 0,
+        costUsdMicros: 500,
+        unpricedCalls: 0,
+        finishedAt: at,
+        updatedAt: at,
+        Conversation: { origin: "WEB", mcpAgentTokenId: null, mcpGrantId: null },
+      },
+      {
+        id: "old-2",
+        ownerId: "u",
+        kind: "SUMMARY",
+        status: "INTERRUPTED",
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        costUsdMicros: 0,
+        unpricedCalls: 0,
+        finishedAt: at,
+        updatedAt: at,
+        Conversation: null,
+      },
+    ]);
     await expect(prismaRunStore.interruptStaleRuns(at, cutoff, ["live-1"])).resolves.toEqual([
       { id: "old-1", ownerId: "u", conversationId: "c1", parentRunId: null, kind: "main" },
       { id: "old-2", ownerId: "u", conversationId: null, parentRunId: null, kind: "summary" },
@@ -529,25 +641,42 @@ describe("prismaRunStore: background resolution and the stale sweep", () => {
     expect(db.checkoutLease.deleteMany).toHaveBeenCalledWith({
       where: { runId: { in: ["old-1", "old-2"] } },
     });
-    expect(db.agentRun.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ["old-1", "old-2"] }, status: { in: ["QUEUED", "RUNNING"] } },
-      data: expect.objectContaining({
-        status: "INTERRUPTED",
-        stopReason: "interrupted",
-        finishedAt: at,
+    expect(db.agentRun.updateManyAndReturn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: { in: ["old-1", "old-2"] }, status: { in: ["QUEUED", "RUNNING"] } },
+        data: expect.objectContaining({
+          status: "INTERRUPTED",
+          stopReason: "interrupted",
+          finishedAt: at,
+        }),
       }),
-    });
+    );
+    expect(db.usageLedger.create).toHaveBeenCalledTimes(2);
   });
 
   it("reports only the runs this sweep closed when some finished meanwhile", async () => {
-    db.agentRun.findMany
-      .mockResolvedValueOnce([
-        { id: "old-1", ownerId: "u", conversationId: "c1", parentRunId: null, kind: "MAIN" },
-        { id: "old-2", ownerId: "u", conversationId: "c2", parentRunId: null, kind: "MAIN" },
-      ])
-      .mockResolvedValueOnce([{ id: "old-2" }]);
-    db.$transaction.mockResolvedValue([{ count: 0 }, { count: 0 }, { count: 1 }]);
-    const swept = await prismaRunStore.interruptStaleRuns(new Date(), new Date(), []);
+    const at = new Date("2026-11-23T00:05:00Z");
+    db.agentRun.findMany.mockResolvedValueOnce([
+      { id: "old-1", ownerId: "u", conversationId: "c1", parentRunId: null, kind: "MAIN" },
+      { id: "old-2", ownerId: "u", conversationId: "c2", parentRunId: null, kind: "MAIN" },
+    ]);
+    db.agentRun.updateManyAndReturn.mockResolvedValueOnce([
+      {
+        id: "old-2",
+        ownerId: "u",
+        kind: "MAIN",
+        status: "INTERRUPTED",
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        costUsdMicros: 0,
+        unpricedCalls: 0,
+        finishedAt: at,
+        updatedAt: at,
+        Conversation: { origin: "WEB", mcpAgentTokenId: null, mcpGrantId: null },
+      },
+    ]);
+    const swept = await prismaRunStore.interruptStaleRuns(at, new Date(), []);
     expect(swept.map((run) => run.id)).toEqual(["old-2"]);
   });
 
@@ -557,6 +686,256 @@ describe("prismaRunStore: background resolution and the stale sweep", () => {
       [],
     );
     expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("appends immutable UTC-timestamped deltas without shifting earlier buckets across midnight", async () => {
+    const decTime = new Date("2026-12-31T23:59:00.000Z");
+    const janTime = new Date("2027-01-01T00:01:00.000Z");
+    db.agentRun.update
+      .mockResolvedValueOnce({
+        id: "r-rollover",
+        ownerId: "u1",
+        kind: "MAIN",
+        status: "RUNNING",
+        inputTokens: 1000,
+        outputTokens: 200,
+        cachedInputTokens: 50,
+        costUsdMicros: 2_000,
+        unpricedCalls: 0,
+        finishedAt: null,
+        updatedAt: decTime,
+        Conversation: { origin: "MCP", mcpAgentTokenId: "tok-1", mcpGrantId: null },
+      })
+      .mockResolvedValueOnce({
+        id: "r-rollover",
+        ownerId: "u1",
+        kind: "MAIN",
+        status: "COMPLETED",
+        inputTokens: 1600,
+        outputTokens: 350,
+        cachedInputTokens: 50,
+        costUsdMicros: 4_500,
+        unpricedCalls: 1,
+        finishedAt: janTime,
+        updatedAt: janTime,
+        Conversation: { origin: "MCP", mcpAgentTokenId: "tok-1", mcpGrantId: null },
+      });
+    db.usageLedger.aggregate
+      .mockResolvedValueOnce({
+        _count: { _all: 0 },
+        _max: { entrySeq: null },
+        _sum: {
+          inputTokens: null,
+          outputTokens: null,
+          cachedInputTokens: null,
+          costUsdMicros: null,
+          unpricedCalls: null,
+        },
+      })
+      .mockResolvedValueOnce({
+        _count: { _all: 1 },
+        _max: { entrySeq: 0 },
+        _sum: {
+          inputTokens: 1000,
+          outputTokens: 200,
+          cachedInputTokens: 50,
+          costUsdMicros: 2_000,
+          unpricedCalls: 0,
+        },
+      });
+
+    await prismaRunStore.updateRun("r-rollover", {
+      inputTokens: 1000,
+      outputTokens: 200,
+      cachedInputTokens: 50,
+      costUsdMicros: 2_000,
+    });
+    await prismaRunStore.updateRun("r-rollover", {
+      status: "completed",
+      inputTokens: 1600,
+      outputTokens: 350,
+      cachedInputTokens: 50,
+      costUsdMicros: 4_500,
+      unpricedCalls: 1,
+      finishedAt: janTime,
+    });
+
+    expect(db.usageLedger.create).toHaveBeenCalledTimes(2);
+    expect(db.usageLedger.create.mock.calls[0]?.[0].data).toEqual({
+      runId: "r-rollover",
+      entrySeq: 0,
+      runDelta: 1,
+      recordedAt: decTime,
+      ownerId: "u1",
+      mcpAgentTokenId: "tok-1",
+      mcpGrantId: null,
+      origin: "MCP",
+      kind: "MAIN",
+      inputTokens: 1000,
+      outputTokens: 200,
+      cachedInputTokens: 50,
+      costUsdMicros: 2_000,
+      unpricedCalls: 0,
+    });
+    expect(db.usageLedger.create.mock.calls[1]?.[0].data).toEqual({
+      runId: "r-rollover",
+      entrySeq: 1,
+      runDelta: 0,
+      recordedAt: janTime,
+      ownerId: "u1",
+      mcpAgentTokenId: "tok-1",
+      mcpGrantId: null,
+      origin: "MCP",
+      kind: "MAIN",
+      inputTokens: 600,
+      outputTokens: 150,
+      cachedInputTokens: 0,
+      costUsdMicros: 2_500,
+      unpricedCalls: 1,
+    });
+  });
+
+  it("preserves ownerId when retrying a concurrent credential FK failure", async () => {
+    const finishedAt = new Date("2026-12-06T12:05:00.000Z");
+    const row = {
+      id: "r-tok-gone",
+      ownerId: "u-still-here",
+      kind: "MAIN",
+      status: "COMPLETED",
+      inputTokens: 500,
+      outputTokens: 80,
+      cachedInputTokens: 0,
+      costUsdMicros: 1_200,
+      unpricedCalls: 0,
+      finishedAt,
+      updatedAt: finishedAt,
+      Conversation: { origin: "MCP", mcpAgentTokenId: "tok-gone", mcpGrantId: null },
+    };
+    db.agentRun.update.mockResolvedValue(row);
+    db.usageLedger.create
+      .mockRejectedValueOnce({ code: "P2003" })
+      .mockResolvedValueOnce({ id: "ul-owner-kept" });
+
+    await prismaRunStore.updateRun("r-tok-gone", {
+      status: "completed",
+      costUsdMicros: 1_200,
+      finishedAt,
+    });
+
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    expect(db.usageLedger.create).toHaveBeenCalledTimes(2);
+    expect(db.usageLedger.create.mock.calls[1]?.[0].data).toMatchObject({
+      runId: "r-tok-gone",
+      ownerId: "u-still-here",
+      mcpAgentTokenId: null,
+      mcpGrantId: null,
+      costUsdMicros: 1_200,
+    });
+  });
+
+  it("falls back to null FKs if owner was also deleted concurrently", async () => {
+    const finishedAt = new Date("2026-12-06T12:05:00.000Z");
+    const row = {
+      id: "r-fk",
+      ownerId: "u-gone",
+      kind: "SUMMARY",
+      status: "COMPLETED",
+      inputTokens: 500,
+      outputTokens: 80,
+      cachedInputTokens: 0,
+      costUsdMicros: 1_200,
+      unpricedCalls: 0,
+      finishedAt,
+      updatedAt: finishedAt,
+      Conversation: null,
+    };
+    db.agentRun.update.mockResolvedValue(row);
+    db.usageLedger.create
+      .mockRejectedValueOnce({ code: "P2003" })
+      .mockResolvedValueOnce({ id: "ul-2" });
+
+    await prismaRunStore.updateRun("r-fk", {
+      status: "completed",
+      costUsdMicros: 1_200,
+      finishedAt,
+    });
+
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    expect(db.usageLedger.create).toHaveBeenCalledTimes(2);
+    expect(db.usageLedger.create.mock.calls[1]?.[0].data).toMatchObject({
+      runId: "r-fk",
+      ownerId: null,
+      mcpAgentTokenId: null,
+      mcpGrantId: null,
+      kind: "SUMMARY",
+      costUsdMicros: 1_200,
+    });
+  });
+
+  it("scopes batch recovery FK fallback strictly to the failing run, keeping sibling credentials intact", async () => {
+    const at = new Date("2026-12-06T12:15:00.000Z");
+    db.agentRun.findMany.mockResolvedValueOnce([
+      { id: "r-a", ownerId: "u-a", conversationId: "c-a", parentRunId: null, kind: "MAIN" },
+      { id: "r-b", ownerId: "u-b", conversationId: "c-b", parentRunId: null, kind: "MAIN" },
+    ]);
+    db.agentRun.updateManyAndReturn.mockResolvedValue([
+      {
+        id: "r-a",
+        ownerId: "u-a",
+        kind: "MAIN",
+        status: "INTERRUPTED",
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        costUsdMicros: 0,
+        unpricedCalls: 0,
+        finishedAt: at,
+        updatedAt: at,
+        Conversation: { origin: "MCP", mcpAgentTokenId: "tok-gone", mcpGrantId: null },
+      },
+      {
+        id: "r-b",
+        ownerId: "u-b",
+        kind: "MAIN",
+        status: "INTERRUPTED",
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        costUsdMicros: 0,
+        unpricedCalls: 0,
+        finishedAt: at,
+        updatedAt: at,
+        Conversation: { origin: "MCP", mcpAgentTokenId: "tok-valid", mcpGrantId: null },
+      },
+    ]);
+    db.usageLedger.create.mockImplementation(
+      async ({ data }: { data: { runId: string; mcpAgentTokenId: string | null } }) => {
+        if (data.runId === "r-a" && data.mcpAgentTokenId === "tok-gone") {
+          throw { code: "P2003" };
+        }
+        return { id: `ul-${data.runId}` };
+      },
+    );
+
+    const swept = await prismaRunStore.interruptStaleRuns(at, new Date("2026-12-06T12:00:00Z"), []);
+    expect(swept.map((run) => run.id)).toEqual(["r-a", "r-b"]);
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    // Attempt 1 failed on r-a; attempt 2 retried r-a in owner-only mode and kept r-b's valid token.
+    const finalCreates = db.usageLedger.create.mock.calls.slice(-2).map((call) => call[0].data);
+    expect(finalCreates).toEqual([
+      expect.objectContaining({
+        runId: "r-a",
+        ownerId: "u-a",
+        mcpAgentTokenId: null,
+        mcpGrantId: null,
+      }),
+      expect.objectContaining({
+        runId: "r-b",
+        ownerId: "u-b",
+        mcpAgentTokenId: "tok-valid",
+        mcpGrantId: null,
+      }),
+    ]);
   });
 });
 

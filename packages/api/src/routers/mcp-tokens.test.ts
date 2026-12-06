@@ -55,6 +55,7 @@ const db = prisma as unknown as {
     create: MockInstance;
     updateMany: MockInstance;
   };
+  usageLedger: { groupBy: MockInstance };
 };
 
 const NOW = new Date("2026-10-01T00:00:00Z");
@@ -90,6 +91,7 @@ function expectReason(code: string, reason?: string) {
 describe("mcpTokensRouter", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    db.usageLedger.groupBy.mockResolvedValue([]);
   });
 
   it("requires a session", async () => {
@@ -111,6 +113,42 @@ describe("mcpTokensRouter", () => {
       expect(args.select).not.toHaveProperty("secretDigest");
       expect(result.items.map((item) => item.state)).toEqual(["active", "revoked", "expired"]);
       expect(result.items[0]).not.toHaveProperty("secretDigest");
+      expect(result.items[0]?.monthSpend).toEqual({
+        costUsdMicros: 0,
+        costUsdFormatted: "$0.00",
+        unpriced: false,
+        unpricedCalls: 0,
+        questionCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+      });
+    });
+
+    it("attaches bounded UTC month spend per listed token", async () => {
+      db.mcpAgentToken.findMany.mockResolvedValue([tokenRow({ id: "tok-1" })]);
+      db.usageLedger.groupBy.mockResolvedValue([
+        {
+          mcpAgentTokenId: "tok-1",
+          kind: "MAIN",
+          _sum: {
+            runDelta: 3,
+            costUsdMicros: 4_400,
+            unpricedCalls: 0,
+            inputTokens: 2_000,
+            outputTokens: 500,
+          },
+        },
+      ]);
+      const result = await client().list({});
+      expect(result.items[0]?.monthSpend).toEqual({
+        costUsdMicros: 4_400,
+        costUsdFormatted: "$0.0044",
+        unpriced: false,
+        unpricedCalls: 0,
+        questionCount: 3,
+        inputTokens: 2_000,
+        outputTokens: 500,
+      });
     });
   });
 

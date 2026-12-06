@@ -104,6 +104,12 @@
       "expires": "Expires",
       "noExpiry": "Never expires"
     },
+    "spend": {
+      "none": "This month (UTC): —",
+      "priced": "This month (UTC): {{amount}} ({{questions}})",
+      "partial": "This month (UTC): ≥ {{amount}} ({{questions}}, some calls unpriced)",
+      "unknown": "This month (UTC): Unknown ({{questions}}, calls unpriced)"
+    },
     "expiry": {
       "d7": "7 days",
       "d30": "30 days",
@@ -754,6 +760,7 @@
       "status": "Status"
     },
     "cost": {
+      "pending": "Pending",
       "partial": "≥ {{amount}}, some calls unpriced",
       "partialShort": "≥ {{amount}}",
       "unknown": "Unknown, calls unpriced",
@@ -902,6 +909,16 @@
       "elapsed": "Running for",
       "steps_one": "{{count}} step",
       "steps_other": "{{count}} steps"
+    },
+    "spend": {
+      "loadFailed": "Couldn’t load your spend for this month.",
+      "questions_one": "{{formatted}} question",
+      "questions_other": "{{formatted}} questions",
+      "month": {
+        "priced": "This month (UTC): {{amount}} across {{questions}}.",
+        "partial": "This month (UTC): ≥ {{amount}} across {{questions}} (some calls unpriced).",
+        "unknown": "This month (UTC): Unknown across {{questions}} (calls unpriced)."
+      }
     },
     "retention": {
       "loadFailed": "Couldn’t load how long conversations are kept.",

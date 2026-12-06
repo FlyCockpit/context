@@ -1,3 +1,4 @@
+import { formatApiUsdMicros } from "@cockpit-context/config/spend";
 import prisma, { type Prisma } from "@cockpit-context/db";
 import { env } from "@cockpit-context/env/server";
 import {
@@ -24,6 +25,7 @@ import {
 import { createProcedureBudget } from "../lib/procedure-budget";
 import { cockpitContextRateBudget } from "../lib/rate-budgets";
 import { entityId } from "../lib/schemas";
+import { getUserSpendSummary } from "../lib/spend";
 
 /**
  * Conversations with the investigation agent (docs/product.md). Only
@@ -173,6 +175,10 @@ function usageOf(row: {
     cachedInputTokens: row.cachedInputTokens,
     /** The priced dispatches only: a lower bound when `unpricedCalls` > 0. */
     costUsdMicros: row.costUsdMicros,
+    /** Formatted USD string (null when wholly unpriced; `>= $...` when partial). */
+    costUsdFormatted: formatApiUsdMicros(row.costUsdMicros, row.unpricedCalls),
+    /** True when any provider dispatch reported no cost. */
+    unpriced: row.unpricedCalls > 0,
     /** Dispatches whose provider reported no cost; any at all makes the cost unknown. */
     unpricedCalls: row.unpricedCalls,
   };
@@ -183,9 +189,18 @@ interface ConversationCost {
   /** The priced part only: a lower bound when `unpricedCalls` > 0. */
   costUsdMicros: number;
   unpricedCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
 }
 
-const NO_COST: ConversationCost = { costUsdMicros: 0, unpricedCalls: 0 };
+const NO_COST: ConversationCost = {
+  costUsdMicros: 0,
+  unpricedCalls: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  cachedInputTokens: 0,
+};
 
 function serializeConversation(row: ConversationRow, total: ConversationCost) {
   const latest = row.AgentRuns[0] ?? null;
@@ -208,8 +223,11 @@ function serializeConversation(row: ConversationRow, total: ConversationCost) {
     /** Some main run is queued or running: the `ongoing` list segment's rule. */
     ongoing: row._count.AgentRuns > 0,
     totalCostUsdMicros: total.costUsdMicros,
+    totalCostUsdFormatted: formatApiUsdMicros(total.costUsdMicros, total.unpricedCalls),
+    totalUnpriced: total.unpricedCalls > 0,
     /** Any unpriced call makes `totalCostUsdMicros` a lower bound, never the whole cost. */
     totalUnpricedCalls: total.unpricedCalls,
+    usage: usageOf(total),
     latestRun: latest
       ? {
           id: latest.id,
@@ -233,7 +251,13 @@ async function totalCosts(
   const sums = await prisma.agentRun.groupBy({
     by: ["conversationId"],
     where: { ownerId, conversationId: { in: conversationIds } },
-    _sum: { costUsdMicros: true, unpricedCalls: true },
+    _sum: {
+      costUsdMicros: true,
+      unpricedCalls: true,
+      inputTokens: true,
+      outputTokens: true,
+      cachedInputTokens: true,
+    },
   });
   return new Map(
     sums.flatMap((row) =>
@@ -244,6 +268,9 @@ async function totalCosts(
               {
                 costUsdMicros: row._sum.costUsdMicros ?? 0,
                 unpricedCalls: row._sum.unpricedCalls ?? 0,
+                inputTokens: row._sum.inputTokens ?? 0,
+                outputTokens: row._sum.outputTokens ?? 0,
+                cachedInputTokens: row._sum.cachedInputTokens ?? 0,
               },
             ] as const,
           ]
@@ -447,6 +474,15 @@ export const conversationsRouter = {
   retention: protectedProcedure.handler(() => ({
     days: env.COCKPIT_CONTEXT_CONVERSATION_RETENTION_DAYS,
   })),
+
+  /**
+   * Caller's own durable UTC monthly and daily question spend (MAIN + HELPER,
+   * excluding shared SUMMARY runs) from `usage_ledger`. Survives conversation
+   * deletion and retention pruning.
+   */
+  spendSummary: protectedProcedure.handler(({ context }) =>
+    getUserSpendSummary(context.session.user.id),
+  ),
 
   /**
    * Ongoing conversations first, then finished ones, each newest activity

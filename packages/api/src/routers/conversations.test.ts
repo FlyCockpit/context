@@ -59,6 +59,7 @@ const db = prisma as unknown as {
   package: { findFirst: MockInstance };
   user: { findUnique: MockInstance };
   session: { findFirst: MockInstance };
+  usageLedger: { groupBy: MockInstance };
 };
 
 const NOW = new Date("2026-10-01T00:00:00Z");
@@ -138,7 +139,16 @@ describe("conversationsRouter", () => {
         .mockResolvedValueOnce([conversationRow("c-live", "RUNNING")])
         .mockResolvedValueOnce([conversationRow("c-old-1"), conversationRow("c-old-2")]);
       db.agentRun.groupBy.mockResolvedValue([
-        { conversationId: "c-live", _sum: { costUsdMicros: 4200, unpricedCalls: 2 } },
+        {
+          conversationId: "c-live",
+          _sum: {
+            costUsdMicros: 4200,
+            unpricedCalls: 2,
+            inputTokens: 1500,
+            outputTokens: 300,
+            cachedInputTokens: 500,
+          },
+        },
       ]);
       const result = await client().list({ limit: 2 });
 
@@ -165,11 +175,44 @@ describe("conversationsRouter", () => {
         ["c-old-1", false],
       ]);
       expect(result.items[0]?.totalCostUsdMicros).toBe(4200);
+      expect(result.items[0]?.totalCostUsdFormatted).toBe(">= $0.0042");
+      expect(result.items[0]?.totalUnpriced).toBe(true);
       expect(result.items[0]?.totalUnpricedCalls).toBe(2);
+      expect(result.items[0]?.usage).toEqual({
+        inputTokens: 1500,
+        outputTokens: 300,
+        cachedInputTokens: 500,
+        costUsdMicros: 4200,
+        costUsdFormatted: ">= $0.0042",
+        unpriced: true,
+        unpricedCalls: 2,
+      });
       // A conversation with no runs summed reads as nothing spent, nothing unpriced.
-      expect(result.items[1]).toMatchObject({ totalCostUsdMicros: 0, totalUnpricedCalls: 0 });
+      expect(result.items[1]).toMatchObject({
+        totalCostUsdMicros: 0,
+        totalCostUsdFormatted: "$0.00",
+        totalUnpriced: false,
+        totalUnpricedCalls: 0,
+        usage: {
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedInputTokens: 0,
+          costUsdMicros: 0,
+          costUsdFormatted: "$0.00",
+          unpriced: false,
+          unpricedCalls: 0,
+        },
+      });
       expect(db.agentRun.groupBy).toHaveBeenCalledWith(
-        expect.objectContaining({ _sum: { costUsdMicros: true, unpricedCalls: true } }),
+        expect.objectContaining({
+          _sum: {
+            costUsdMicros: true,
+            unpricedCalls: true,
+            inputTokens: true,
+            outputTokens: true,
+            cachedInputTokens: true,
+          },
+        }),
       );
       expect(result.items[0]?.origin).toBe("mcp");
       expect(result.next).toEqual({ segment: "finished", cursor: expect.any(String) });
@@ -472,6 +515,13 @@ describe("conversationsRouter", () => {
         [1, "assistant"],
       ]);
       expect(result.totalCostUsdMicros).toBe(1700);
+      expect(result.totalCostUsdFormatted).toBe("$0.0017");
+      expect(result.totalUnpriced).toBe(false);
+      expect(result.runs[0]?.usage).toMatchObject({
+        costUsdMicros: 700,
+        costUsdFormatted: "$0.0007",
+        unpriced: false,
+      });
       expect(db.agentRun.findMany.mock.calls[0]?.[0]).toMatchObject({
         take: 200,
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -1136,6 +1186,89 @@ describe("conversationsRouter", () => {
 
     it("requires a session", async () => {
       await expect(client(anonymousContext).retention()).rejects.toSatisfy(
+        expectReason("UNAUTHORIZED"),
+      );
+    });
+  });
+
+  describe("spendSummary", () => {
+    it("returns the caller's own UTC month and day totals from the durable ledger", async () => {
+      db.usageLedger.groupBy
+        .mockResolvedValueOnce([
+          {
+            kind: "MAIN",
+            _sum: {
+              runDelta: 3,
+              costUsdMicros: 4_400,
+              unpricedCalls: 0,
+              inputTokens: 1_000,
+              outputTokens: 200,
+              cachedInputTokens: 100,
+            },
+          },
+          {
+            kind: "HELPER",
+            _sum: {
+              runDelta: 1,
+              costUsdMicros: 600,
+              unpricedCalls: 0,
+              inputTokens: 400,
+              outputTokens: 80,
+              cachedInputTokens: 0,
+            },
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            kind: "MAIN",
+            _sum: {
+              runDelta: 1,
+              costUsdMicros: 0,
+              unpricedCalls: 1,
+              inputTokens: 200,
+              outputTokens: 40,
+              cachedInputTokens: 0,
+            },
+          },
+        ]);
+
+      const result = await client().spendSummary();
+      expect(result.monthUtc).toEqual({
+        costUsdMicros: 5_000,
+        costUsdFormatted: "$0.0050",
+        unpriced: false,
+        unpricedCalls: 0,
+        questionCount: 3,
+        runCount: 4,
+        inputTokens: 1_400,
+        outputTokens: 280,
+        cachedInputTokens: 100,
+      });
+      expect(result.todayUtc).toEqual({
+        costUsdMicros: 0,
+        costUsdFormatted: null,
+        unpriced: true,
+        unpricedCalls: 1,
+        questionCount: 1,
+        runCount: 1,
+        inputTokens: 200,
+        outputTokens: 40,
+        cachedInputTokens: 0,
+      });
+      expect(result.monthStartUtc).toMatch(/^\d{4}-\d{2}-01T00:00:00\.000Z$/);
+      expect(db.usageLedger.groupBy).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          where: expect.objectContaining({
+            ownerId: "user-a",
+            kind: { in: ["MAIN", "HELPER"] },
+          }),
+        }),
+      );
+    });
+
+    it("requires a session", async () => {
+      await expect(client(anonymousContext).spendSummary()).rejects.toSatisfy(
         expectReason("UNAUTHORIZED"),
       );
     });

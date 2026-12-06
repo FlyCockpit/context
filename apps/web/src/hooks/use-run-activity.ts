@@ -75,6 +75,7 @@ export function useRunActivity() {
     const controller = new AbortController();
     const refresh = createRefreshCoalescer(() => {
       void queryClient.invalidateQueries({ queryKey: orpc.conversations.list.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.conversations.spendSummary.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.home.status.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.pins.list.key() });
     });

@@ -22,7 +22,7 @@ import { QueryBoundary } from "@/components/query-boundary";
 import { SegmentedControl } from "@/components/segmented-control";
 import { useNow } from "@/hooks/use-now";
 import { useRunActivity } from "@/hooks/use-run-activity";
-import { dedupeConversations } from "@/lib/conversations";
+import { costCertainty, dedupeConversations, formatUsdMicros } from "@/lib/conversations";
 import { orpc } from "@/utils/orpc";
 
 export const Route = createFileRoute("/$lang/_app/_auth/conversations/")({
@@ -34,6 +34,35 @@ const PAGE_LIMIT = 25;
 const ORIGINS = ["all", "mcp", "web"] as const;
 /** The server's bound on `conversations.list` search (packages/api/src/routers/conversations.ts). */
 const SEARCH_MAX_LENGTH = 200;
+
+/** Current UTC month question spend for the signed-in user (survives deletions). */
+function SpendSummaryNote() {
+  const { t, i18n } = useTranslation(["dashboard"]);
+  const summary = useQuery(orpc.conversations.spendSummary.queryOptions());
+  const number = new Intl.NumberFormat(i18n.language);
+  return (
+    <QueryBoundary
+      query={summary}
+      skeleton={<Skeleton aria-hidden="true" className="h-5 w-64 max-w-full" />}
+      errorMessage={t("dashboard:conversations.spend.loadFailed")}
+      errorClassName="items-start py-0 text-start"
+    >
+      {({ monthUtc }) => {
+        const amount = formatUsdMicros(monthUtc.costUsdMicros, i18n.language);
+        const certainty = costCertainty(monthUtc.costUsdMicros, monthUtc.unpricedCalls);
+        const questions = t("dashboard:conversations.spend.questions", {
+          count: monthUtc.questionCount,
+          formatted: number.format(monthUtc.questionCount),
+        });
+        return (
+          <p className="text-sm text-pretty text-muted-foreground tabular-nums">
+            {t(`dashboard:conversations.spend.month.${certainty}`, { amount, questions })}
+          </p>
+        );
+      }}
+    </QueryBoundary>
+  );
+}
 
 /** The instance-wide retention period (COCKPIT_CONTEXT_CONVERSATION_RETENTION_DAYS). */
 function RetentionNote() {
@@ -118,6 +147,7 @@ function ConversationsPage() {
           title={t("dashboard:pages.conversations.title")}
           description={t("dashboard:pages.conversations.description")}
         />
+        <SpendSummaryNote />
         <RetentionNote />
       </div>
 
