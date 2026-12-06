@@ -8,6 +8,13 @@ The application needs outbound access to public Git/SSH hosts, OpenRouter and op
 
 `compose.yaml` publishes no host ports and supports Dokploy Compose domain routing to app port 3000. Plain VPS installs add `compose.vps.yaml` for loopback HTTP behind a TLS proxy. A home machine without a public IP uses the same loopback overlay behind a Cloudflare Tunnel ([deployment § Home server behind a Cloudflare Tunnel](./deploy.md#home-server-behind-a-cloudflare-tunnel)). See [deployment](./deploy.md), [migrations](./schema-migrations.md) and [backup/restore](./backup-restore.md).
 
+## Session cookies
+
+Over HTTPS (every production deploy, plus HTTPS local dev such as portless `https://cockpit-context.localhost`), Better-Auth emits `__Host-`-prefixed cookies (`__Host-cockpit-context.session_token`, `__Host-cockpit-context.two_factor`, `__Host-cockpit-context.admin_session`, etc.) with `Secure`, `HttpOnly`, `Path=/`, and no `Domain` (`packages/auth/src/cookie-config.ts`, `useSecureCookies: false`, `crossSubDomainCookies` disabled). Browsers bind `__Host-` cookies to this exact host so a compromised sibling subdomain cannot plant or overwrite session or 2FA cookies.
+
+- **Plain HTTP dev/test:** Browsers reject `__Host-` / `Secure` cookies on plain `http://` URLs. When `BETTER_AUTH_URL` starts with `http://` outside production, `resolveAuthCookieConfig` falls back to unprefixed `cockpit-context.*` cookies (`secure: false` unless `CORS_ORIGIN` is set).
+- **Upgrade impact (one-time sign-out):** Upgrading an existing deployment from `__Secure-cockpit-context.*` cookies to `__Host-cockpit-context.*` signs browser sessions out once because legacy `__Secure-` cookies are no longer read. Users simply sign in again; MCP API tokens and OAuth connections are unaffected.
+
 ## Accepted image-scan findings
 
 Every image scan (CI build, PR checks, release) fails on a fixable HIGH or CRITICAL finding, except the dated, path-scoped entries in `.trivyignore.yaml`, which the workflows pass to Trivy (`trivyignores`). Each entry names exact CVE IDs and exact binary paths, and carries an `expired_at` date: after it the finding fails the scan again.

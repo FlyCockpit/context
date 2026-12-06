@@ -28,6 +28,7 @@ import {
 import { announceIfUserBanned, announceUserSessionsRevoked } from "./ban.js";
 import { bannedSessionGuard } from "./banned-session-guard.js";
 import { revokeBootstrapToken } from "./bootstrap-token.js";
+import { resolveAuthCookieConfig } from "./cookie-config.js";
 import {
   passwordChangeRevocationTarget,
   revokeCredentialsAfterPasswordChange,
@@ -75,6 +76,11 @@ import { withVerificationCallback } from "./verification-callback.js";
 const ssoEnabled = SSO_ENABLED;
 const forceSso = FORCE_SSO;
 const isCrossOrigin = !!env.CORS_ORIGIN;
+const cookieConfig = resolveAuthCookieConfig({
+  betterAuthUrl: env.BETTER_AUTH_URL,
+  nodeEnv: env.NODE_ENV,
+  isCrossOrigin,
+});
 // Email is optional (docs/product.md). Without SMTP there is no way to
 // prove an address, so verification is not required (new rows are created
 // verified by the user-create hook below), and the reset/verification senders
@@ -254,10 +260,9 @@ export const auth = betterAuth({
     },
   },
   advanced: {
-    cookiePrefix: "cockpit-context",
-    defaultCookieAttributes: isCrossOrigin
-      ? { sameSite: "none", secure: true, httpOnly: true }
-      : { httpOnly: true, secure: env.NODE_ENV === "production" },
+    // Emit `__Host-cockpit-context.*` on HTTPS/production (Secure, Path=/, no Domain)
+    // and plain `cockpit-context.*` on plain-HTTP dev/test (./cookie-config.ts).
+    ...cookieConfig,
   },
   // Better-Auth ships its own rate limiter, enabled by default in production
   // only. We turn it OFF and rely on the limiters in

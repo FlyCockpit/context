@@ -47,13 +47,18 @@ export const getRouteSession = createServerFn({ method: "GET" }).handler(
 );
 
 /**
- * Better-Auth's session cookie names: `cockpit-context.session_token`
- * (`advanced.cookiePrefix` in packages/auth/src/index.ts), with `__Secure-`
- * added when cookies are secure. Change it together with
+ * Better-Auth's session cookie names: `__Host-cockpit-context.session_token`
+ * on HTTPS/production (see `packages/auth/src/cookie-config.ts`) and
+ * `cockpit-context.session_token` on plain-HTTP dev/test. Legacy `__Secure-`
+ * cookies are excluded so pre-upgrade cookies never bounce returning visitors
+ * off public pages. Plain `cockpit-context.session_token` remains in the set
+ * for plain-HTTP dev and is strictly a non-authoritative routing hint (the
+ * `_auth` gate verifies the real session via Better-Auth). If you change
+ * `advanced.cookiePrefix`, update this list along with
  * `apps/server/src/ssr-cache.ts` and `apps/server/src/two-factor-otp-limit.ts`.
  */
 const SESSION_TOKEN_COOKIES = new Set([
-  "__Secure-cockpit-context.session_token",
+  "__Host-cockpit-context.session_token",
   "cockpit-context.session_token",
 ]);
 

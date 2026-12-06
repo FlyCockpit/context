@@ -126,15 +126,16 @@ describe("auth route session server helpers", () => {
 });
 
 describe("hasSessionTokenCookie (the public pages' presence-only hint)", () => {
-  it("is true only for a non-empty Context session token cookie", () => {
+  it("is true only for a non-empty __Host- or plain Context session token cookie", () => {
     expect(hasSessionTokenCookie("cockpit-context.session_token=abc")).toBe(true);
-    expect(hasSessionTokenCookie("a=1; __Secure-cockpit-context.session_token=abc; b=2")).toBe(
-      true,
-    );
+    expect(hasSessionTokenCookie("a=1; __Host-cockpit-context.session_token=abc; b=2")).toBe(true);
+    expect(hasSessionTokenCookie("__Secure-cockpit-context.session_token=abc")).toBe(false);
     expect(hasSessionTokenCookie("cockpit-context.session_token=")).toBe(false);
+    expect(hasSessionTokenCookie("__Host-cockpit-context.session_token=")).toBe(false);
     expect(hasSessionTokenCookie("cockpit-context.session_data=abc")).toBe(false);
     expect(hasSessionTokenCookie("better-auth.session_token=abc")).toBe(false);
     expect(hasSessionTokenCookie(null)).toBe(false);
+    expect(hasSessionTokenCookie(undefined)).toBe(false);
     expect(hasSessionTokenCookie("")).toBe(false);
   });
 });
