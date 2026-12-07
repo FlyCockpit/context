@@ -33,7 +33,7 @@ import { defineConfig } from "vitest/config";
 const viteKeysBeforeLoad = new Set(
   Object.keys(process.env).filter((key) => key.startsWith("VITE_")),
 );
-const rootEnv = loadRootDotenv().parsed;
+const rootEnv = loadRootDotenv({ includeWebAppName: false }).parsed;
 
 // Drop `VITE_*` keys that the ROOT .env introduced. Client-bundle config is
 // owned by apps/web/.env; a root-file value silently winning over it is a
@@ -123,7 +123,7 @@ export default defineConfig(({ mode }) => {
   // app-local env files (`apps/web/.env*`) that the client runtime uses.
   const envDir = import.meta.dirname;
   const env = loadEnv(mode, envDir, "VITE_");
-  const appName = env.VITE_APP_NAME || "Cockpit Context";
+  const appName = env.VITE_APP_NAME?.trim() || "Cockpit Context";
   // The `PORT` fallback exists for hosts that inject a port for the dev server
   // (portless does this per app). A `PORT` that came from the repo-root `.env`
   // is a different variable — it configures apps/server — and honouring it here

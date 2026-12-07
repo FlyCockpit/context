@@ -4,6 +4,10 @@ All notable changes are documented here using [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Changed
+
+- 2FA authenticator `otpauth://` URIs now derive their issuer and label from the configured display name (`VITE_APP_NAME`, defaulting to `Cockpit Context`, sanitized of colons) and include a URL-encoded `image` parameter pointing at `<origin>/pwa-512x512.png`; existing enrolments continue working unchanged.
+
 ## [1.1.0] - 2026-12-06
 
 ### Added

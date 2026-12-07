@@ -222,6 +222,7 @@ vi.mock("@cockpit-context/env/server", () => ({
   SIGNUP_ENABLED: true,
   SSO_ENABLED: false,
   FORCE_SSO: false,
+  resolveAppName: () => "Cockpit Context",
 }));
 vi.mock("@cockpit-context/mailer", () => ({
   INTERACTIVE_EMAIL_DELIVERY: {},

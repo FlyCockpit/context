@@ -1,9 +1,10 @@
 vi.mock("@cockpit-context/env/shared", () => ({ env: { DATABASE_POOL_MAX: 10 } }));
 
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
+import { createAuthMiddleware } from "better-auth/api";
 import { admin, twoFactor } from "better-auth/plugins";
 import type { MockInstance } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,10 +22,20 @@ vi.mock("@cockpit-context/db", async () => {
   }>("../../test-utils/src/index");
   return { default: createMockContext().db };
 });
+const envMockState = {
+  BETTER_AUTH_URL: "http://localhost:3000",
+  CORS_ORIGIN: undefined as string | undefined,
+  appName: "Cockpit Context",
+};
 vi.mock("@cockpit-context/env/server", () => ({
   env: {
     BETTER_AUTH_SECRET: "test-secret-that-is-long-enough-for-better-auth-0123456789",
-    BETTER_AUTH_URL: "http://localhost:3000",
+    get BETTER_AUTH_URL() {
+      return envMockState.BETTER_AUTH_URL;
+    },
+    get CORS_ORIGIN() {
+      return envMockState.CORS_ORIGIN;
+    },
     NODE_ENV: "test",
     COCKPIT_CONTEXT_MAX_LIVE_STREAMS_PER_USER: 20,
   },
@@ -32,6 +43,7 @@ vi.mock("@cockpit-context/env/server", () => ({
   ADMIN_EMAILS: new Set<string>(),
   FORCE_SSO: false,
   SSO_ENABLED: false,
+  resolveAppName: () => envMockState.appName,
 }));
 vi.mock("@cockpit-context/mailer", () => ({
   isEmailConfigured: () => true,
@@ -2170,5 +2182,401 @@ describe("off-path password reset and verification email delivery", () => {
       errorLog.mockRestore();
       vi.mocked(sendEmail).mockReset();
     }
+  });
+});
+
+function decodeBase32(secret: string): Buffer {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (const ch of secret.replace(/=+$/g, "").toUpperCase()) {
+    const idx = alphabet.indexOf(ch);
+    if (idx === -1) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((value >>> bits) & 0xff);
+    }
+  }
+  return Buffer.from(out);
+}
+
+function generateTotpCode(secret: string, nowMs = Date.now()): string {
+  const counter = BigInt(Math.floor(nowMs / 30_000));
+  const counterBuf = Buffer.alloc(8);
+  counterBuf.writeBigUInt64BE(counter);
+  const digest = createHmac("sha1", decodeBase32(secret)).update(counterBuf).digest();
+  const offset = digest[digest.length - 1]! & 0x0f;
+  const binary =
+    ((digest[offset]! & 0x7f) << 24) |
+    ((digest[offset + 1]! & 0xff) << 16) |
+    ((digest[offset + 2]! & 0xff) << 8) |
+    (digest[offset + 3]! & 0xff);
+  return String(binary % 1_000_000).padStart(6, "0");
+}
+
+function buildTwoFactorTestAuth(
+  sourceAuth: typeof auth,
+  baseURL: string,
+  tables: Record<string, Record<string, unknown>[]>,
+) {
+  const prodTwoFactor = sourceAuth.options.plugins?.find((p) => p.id === "two-factor");
+  if (!prodTwoFactor) throw new Error("Missing production two-factor plugin");
+  return betterAuth({
+    appName: sourceAuth.options.appName,
+    secret: "test-secret-that-is-long-enough-for-better-auth-0123456789",
+    baseURL,
+    database: memoryAdapter(tables),
+    logger: { disabled: true },
+    rateLimit: { enabled: false },
+    advanced: sourceAuth.options.advanced,
+    emailAndPassword: { enabled: true },
+    hooks: sourceAuth.options.hooks,
+    plugins: [twoFactor({ ...prodTwoFactor.options })],
+  });
+}
+
+function cookieHeaderFrom(res: Response): string {
+  return res.headers
+    .getSetCookie()
+    .map((entry) => entry.split(";")[0]!)
+    .join("; ");
+}
+
+describe("two-factor otpauth URI — production auth wiring", () => {
+  it("emits the default display name and URL-encoded logo image param on enable and get-totp-uri while blocking body.issuer spoofing", async () => {
+    const tables: Record<string, Record<string, unknown>[]> = {
+      user: [],
+      account: [],
+      session: [],
+      verification: [],
+      twoFactor: [],
+    };
+    const instance = buildTwoFactorTestAuth(auth, "http://localhost:3000", tables);
+    const password = "test-password-12345";
+
+    const signedUp = await instance.handler(
+      new Request("http://localhost:3000/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+        body: JSON.stringify({ name: "Alice", email: "alice@example.test", password }),
+      }),
+    );
+    expect(signedUp.status).toBe(200);
+    const signUpCookie = cookieHeaderFrom(signedUp);
+
+    const enabled = await instance.handler(
+      new Request("http://localhost:3000/api/auth/two-factor/enable", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: signUpCookie,
+        },
+        body: JSON.stringify({ password, method: "totp", issuer: "spoofed-slug" }),
+      }),
+    );
+    expect(enabled.status).toBe(200);
+    const enableCookie = cookieHeaderFrom(enabled) || signUpCookie;
+    const enableBody = (await enabled.json()) as {
+      totpURI: string;
+      backupCodes: string[];
+    };
+    expect(enableBody.totpURI).toMatch(
+      /^otpauth:\/\/totp\/Cockpit%20Context:alice%40example\.test\?/,
+    );
+    expect(enableBody.totpURI).toContain("issuer=Cockpit%20Context");
+    expect(enableBody.totpURI).toContain("image=http%3A%2F%2Flocalhost%3A3000%2Fpwa-512x512.png");
+    expect(enableBody.totpURI).not.toContain("spoofed-slug");
+    expect(enableBody.totpURI).not.toContain("issuer=Cockpit+Context");
+
+    const secret = new URL(enableBody.totpURI).searchParams.get("secret");
+    expect(secret).toBeTruthy();
+
+    // Confirm enrollment with a real TOTP code; Better Auth rotates the session on verification.
+    const verified = await instance.handler(
+      new Request("http://localhost:3000/api/auth/two-factor/verify-totp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: enableCookie,
+        },
+        body: JSON.stringify({ code: generateTotpCode(secret!) }),
+      }),
+    );
+    expect(verified.status).toBe(200);
+    const activeCookie = cookieHeaderFrom(verified) || enableCookie;
+
+    const fetchedUri = await instance.handler(
+      new Request("http://localhost:3000/api/auth/two-factor/get-totp-uri", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: activeCookie,
+        },
+        body: JSON.stringify({ password }),
+      }),
+    );
+    expect(fetchedUri.status).toBe(200);
+    const getBody = (await fetchedUri.json()) as { totpURI: string };
+    expect(getBody.totpURI).toMatch(/^otpauth:\/\/totp\/Cockpit%20Context:alice%40example\.test\?/);
+    expect(getBody.totpURI).toContain("issuer=Cockpit%20Context");
+    expect(getBody.totpURI).toContain("image=http%3A%2F%2Flocalhost%3A3000%2Fpwa-512x512.png");
+    expect(getBody.totpURI).not.toContain("Better");
+  });
+
+  it("uses a custom configured display name and split CORS_ORIGIN, keeps existing enrolments working, and leaves cookie prefixes and MCP issuers untouched", async () => {
+    const tables: Record<string, Record<string, unknown>[]> = {
+      user: [],
+      account: [],
+      session: [],
+      verification: [],
+      twoFactor: [],
+    };
+    const password = "test-password-12345";
+
+    // Enroll and verify a user under the default issuer first to prove issuer changes do not break existing TOTP secrets.
+    const defaultInstance = buildTwoFactorTestAuth(auth, "http://localhost:3000", tables);
+    const signedUp = await defaultInstance.handler(
+      new Request("http://localhost:3000/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+        body: JSON.stringify({ name: "Bob", email: "bob@example.test", password }),
+      }),
+    );
+    expect(signedUp.status).toBe(200);
+    const enabledLegacy = await defaultInstance.handler(
+      new Request("http://localhost:3000/api/auth/two-factor/enable", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: cookieHeaderFrom(signedUp),
+        },
+        body: JSON.stringify({ password, method: "totp" }),
+      }),
+    );
+    expect(enabledLegacy.status).toBe(200);
+    const legacySecret = new URL(
+      ((await enabledLegacy.json()) as { totpURI: string }).totpURI,
+    ).searchParams.get("secret")!;
+    const verifiedLegacy = await defaultInstance.handler(
+      new Request("http://localhost:3000/api/auth/two-factor/verify-totp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: cookieHeaderFrom(enabledLegacy) || cookieHeaderFrom(signedUp),
+        },
+        body: JSON.stringify({ code: generateTotpCode(legacySecret) }),
+      }),
+    );
+    expect(verifiedLegacy.status).toBe(200);
+
+    envMockState.appName = "Acme: Context & Labs";
+    envMockState.BETTER_AUTH_URL = "https://api.acme.example";
+    envMockState.CORS_ORIGIN = "https://app.acme.example";
+    try {
+      vi.resetModules();
+      const { auth: customAuth } = await import("./index");
+
+      expect(customAuth.options.appName).toBe("Acme Context & Labs");
+      const customCtx = await customAuth.$context;
+      expect(customCtx.createAuthCookie("session_token").name).toBe(
+        "__Host-cockpit-context.session_token",
+      );
+      expect(customCtx.baseURL).toBe("https://api.acme.example/api/auth");
+      const discoveryRes = await customAuth.handler(
+        new Request("https://api.acme.example/api/auth/.well-known/oauth-authorization-server"),
+      );
+      expect(discoveryRes.status).toBe(200);
+      expect((await discoveryRes.json()) as { issuer: string }).toMatchObject({
+        issuer: "https://api.acme.example/api/auth",
+      });
+
+      const customInstance = buildTwoFactorTestAuth(customAuth, "https://api.acme.example", tables);
+
+      // Existing enrolment (enrolled under default issuer) still signs in and verifies cleanly under the custom issuer.
+      const signInChallenge = await customInstance.handler(
+        new Request("https://api.acme.example/api/auth/sign-in/email", {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: "https://api.acme.example" },
+          body: JSON.stringify({ email: "bob@example.test", password }),
+        }),
+      );
+      expect(signInChallenge.status).toBe(200);
+      expect(await signInChallenge.json()).toMatchObject({ twoFactorRedirect: true });
+
+      const verifiedExisting = await customInstance.handler(
+        new Request("https://api.acme.example/api/auth/two-factor/verify-totp", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://api.acme.example",
+            cookie: cookieHeaderFrom(signInChallenge),
+          },
+          body: JSON.stringify({ code: generateTotpCode(legacySecret) }),
+        }),
+      );
+      expect(verifiedExisting.status).toBe(200);
+      const customSessionCookie = cookieHeaderFrom(verifiedExisting);
+      expect(customSessionCookie).toContain("__Host-cockpit-context.session_token=");
+
+      // URI retrieval uses the custom sanitized display name and the split web CORS_ORIGIN logo URL.
+      const fetchedCustom = await customInstance.handler(
+        new Request("https://api.acme.example/api/auth/two-factor/get-totp-uri", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://api.acme.example",
+            cookie: customSessionCookie,
+          },
+          body: JSON.stringify({ password }),
+        }),
+      );
+      expect(fetchedCustom.status).toBe(200);
+      const customUri = ((await fetchedCustom.json()) as { totpURI: string }).totpURI;
+      expect(customUri).toMatch(
+        /^otpauth:\/\/totp\/Acme%20Context%20%26%20Labs:bob%40example\.test\?/,
+      );
+      expect(customUri).toContain("issuer=Acme%20Context%20%26%20Labs");
+      expect(customUri).toContain("image=https%3A%2F%2Fapp.acme.example%2Fpwa-512x512.png");
+      const parsedCustom = new URL(customUri);
+      expect(parsedCustom.searchParams.get("issuer")).toBe("Acme Context & Labs");
+      expect(parsedCustom.searchParams.get("image")).toBe(
+        "https://app.acme.example/pwa-512x512.png",
+      );
+
+      // Fresh enrolment under the custom issuer also uses the configured name and split CORS_ORIGIN.
+      const carolSignUp = await customInstance.handler(
+        new Request("https://api.acme.example/api/auth/sign-up/email", {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: "https://api.acme.example" },
+          body: JSON.stringify({ name: "Carol", email: "carol@example.test", password }),
+        }),
+      );
+      expect(carolSignUp.status).toBe(200);
+      const carolEnable = await customInstance.handler(
+        new Request("https://api.acme.example/api/auth/two-factor/enable", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://api.acme.example",
+            cookie: cookieHeaderFrom(carolSignUp),
+          },
+          body: JSON.stringify({ password, method: "totp", issuer: "spoofed-custom" }),
+        }),
+      );
+      expect(carolEnable.status).toBe(200);
+      const carolUri = ((await carolEnable.json()) as { totpURI: string }).totpURI;
+      expect(carolUri).toMatch(
+        /^otpauth:\/\/totp\/Acme%20Context%20%26%20Labs:carol%40example\.test\?/,
+      );
+      expect(carolUri).toContain("issuer=Acme%20Context%20%26%20Labs");
+      expect(carolUri).toContain("image=https%3A%2F%2Fapp.acme.example%2Fpwa-512x512.png");
+      expect(carolUri).not.toContain("spoofed-custom");
+    } finally {
+      envMockState.appName = "Cockpit Context";
+      envMockState.BETTER_AUTH_URL = "http://localhost:3000";
+      envMockState.CORS_ORIGIN = undefined;
+      vi.resetModules();
+    }
+  });
+
+  it("preserves multiple Set-Cookie headers when hooks.after rewrites totpURI on Better Auth's real handler", async () => {
+    const tables: Record<string, Record<string, unknown>[]> = {
+      user: [],
+      account: [],
+      session: [],
+      verification: [],
+      twoFactor: [],
+    };
+    const prodTwoFactor = auth.options.plugins?.find((p) => p.id === "two-factor");
+    if (!prodTwoFactor) throw new Error("Missing production two-factor plugin");
+    let cookiesBeforeRewrite: string[] | undefined;
+    let uriBeforeRewrite: string | undefined;
+    const extraCookiePlugin = {
+      id: "test-extra-cookie",
+      hooks: {
+        before: [
+          {
+            matcher: (ctx: { path: string }) => ctx.path === "/two-factor/enable",
+            handler: createAuthMiddleware(async (ctx) => {
+              ctx.setCookie("test_extra_cookie", "preserved-value", {
+                path: "/",
+                httpOnly: true,
+              });
+            }),
+          },
+        ],
+      },
+    };
+    const originalAfter = auth.options.hooks!.after!;
+    const wrappedAfter = Object.assign(async (ctx: Parameters<typeof originalAfter>[0]) => {
+      if (ctx.path === "/two-factor/enable") {
+        cookiesBeforeRewrite = ctx.context.responseHeaders?.getSetCookie() ?? [];
+        const returned = ctx.context.returned as { totpURI?: unknown } | undefined;
+        if (typeof returned?.totpURI === "string") {
+          uriBeforeRewrite = returned.totpURI;
+        }
+      }
+      return originalAfter(ctx);
+    }, originalAfter);
+    const instance = betterAuth({
+      appName: auth.options.appName,
+      secret: "test-secret-that-is-long-enough-for-better-auth-0123456789",
+      baseURL: "http://localhost:3000",
+      database: memoryAdapter(tables),
+      logger: { disabled: true },
+      rateLimit: { enabled: false },
+      advanced: auth.options.advanced,
+      emailAndPassword: { enabled: true },
+      hooks: {
+        ...auth.options.hooks,
+        after: wrappedAfter,
+      },
+      plugins: [
+        extraCookiePlugin,
+        twoFactor({ ...prodTwoFactor.options, skipVerificationOnEnable: true }),
+      ],
+    });
+    const password = "test-password-12345";
+
+    const signedUp = await instance.handler(
+      new Request("http://localhost:3000/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+        body: JSON.stringify({ name: "Dana", email: "dana@example.test", password }),
+      }),
+    );
+    expect(signedUp.status).toBe(200);
+
+    const enabled = await instance.handler(
+      new Request("http://localhost:3000/api/auth/two-factor/enable", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: cookieHeaderFrom(signedUp),
+        },
+        body: JSON.stringify({ password, method: "totp" }),
+      }),
+    );
+    expect(enabled.status).toBe(200);
+    const setCookies = enabled.headers.getSetCookie();
+    expect(uriBeforeRewrite).toBeDefined();
+    expect(uriBeforeRewrite).not.toContain("image=");
+    expect(cookiesBeforeRewrite).toBeDefined();
+    expect(cookiesBeforeRewrite?.length).toBeGreaterThanOrEqual(2);
+    expect(setCookies).toEqual(cookiesBeforeRewrite);
+    expect(setCookies.some((c) => c.startsWith("cockpit-context.session_token="))).toBe(true);
+    expect(setCookies.some((c) => c.startsWith("test_extra_cookie=preserved-value"))).toBe(true);
+    const body = (await enabled.json()) as { totpURI: string };
+    expect(body.totpURI).toMatch(/^otpauth:\/\/totp\/Cockpit%20Context:dana%40example\.test\?/);
+    expect(body.totpURI).toContain("image=http%3A%2F%2Flocalhost%3A3000%2Fpwa-512x512.png");
   });
 });

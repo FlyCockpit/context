@@ -58,6 +58,7 @@ vi.mock("@cockpit-context/env/server", () => ({
   FORCE_SSO: false,
   SIGNUP_ENABLED: true,
   SSO_ENABLED: false,
+  resolveAppName: () => "Cockpit Context",
 }));
 vi.mock("@cockpit-context/mailer", () => ({
   isEmailConfigured: () => state.emailConfigured,

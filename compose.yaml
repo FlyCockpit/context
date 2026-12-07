@@ -12,6 +12,7 @@ services:
         BUILD_VERSION: ${BUILD_VERSION:-}
         IMAGE_VERSION: ${IMAGE_VERSION:-dev}
         VCS_REF: ${VCS_REF:-}
+        VITE_APP_NAME: ${VITE_APP_NAME:-}
     image: cockpit-context-app:${COCKPIT_CONTEXT_IMAGE_TAG:-latest}
     # Public multi-arch release image: ghcr.io/flycockpit/context:<version> (e.g. 1.0.0); add compose.release.yaml to pull it instead of building.
     restart: unless-stopped

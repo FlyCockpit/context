@@ -98,7 +98,7 @@ RUN find apps/web/src/routes -name '*.js' -delete 2>/dev/null || true
 # build below — they are NOT read at runtime, so they must be present here.
 # Platforms that forward env vars into the Docker build inject them as build
 # args with matching keys. Both are
-# optional; an empty value falls back to the app default (VITE_APP_NAME -> "App",
+# optional; an empty value falls back to the app default (VITE_APP_NAME -> "Cockpit Context",
 # VITE_SERVER_URL -> window.location.origin). Changing either requires a REBUILD,
 # not just a restart.
 ARG VITE_APP_NAME=""
@@ -188,6 +188,7 @@ FROM base AS runner
 
 ARG IMAGE_VERSION=dev
 ARG VCS_REF=""
+ARG VITE_APP_NAME=""
 LABEL org.opencontainers.image.title="Cockpit Context" \
       org.opencontainers.image.source="https://github.com/FlyCockpit/context" \
       org.opencontainers.image.licenses="MIT" \
@@ -197,6 +198,9 @@ LABEL org.opencontainers.image.title="Cockpit Context" \
       org.opencontainers.image.revision="$VCS_REF"
 ENV NODE_ENV=production
 ENV SERVER_PORT=3000
+# Carry the build-time display name into the server runtime (/llms.txt and 2FA
+# TOTP issuer); runtime `-e VITE_APP_NAME=...` still overrides it.
+ENV VITE_APP_NAME=$VITE_APP_NAME
 # Default Node heap cap so the server behaves predictably on small hosts.
 # Deploy-time env always wins (`docker run -e NODE_OPTIONS=…` / the
 # orchestrator's env panel). SSR + Prisma + request handling live on the V8

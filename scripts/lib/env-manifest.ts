@@ -1422,7 +1422,7 @@ export const ENV_VARS: EnvVar[] = [
     // through a getter on the exported env object.
     defaultFrom: "app",
     example: "Cockpit Context",
-    comment: ["Used in the app shell title/header."],
+    comment: ["Used in the app shell title/header, /llms.txt, and the 2FA authenticator issuer."],
   },
   {
     key: "VITE_SERVER_URL",

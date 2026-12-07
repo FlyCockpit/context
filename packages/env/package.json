@@ -5,6 +5,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./app-name": "./src/app-name.ts",
     "./backup-config": "./src/backup-config.ts",
     "./encryption-keyring": "./src/encryption-keyring.ts",
     "./rate-budgets": "./src/rate-budgets.ts",

@@ -1,5 +1,11 @@
 import prisma from "@cockpit-context/db";
-import { ADMIN_EMAILS, env, FORCE_SSO, SSO_ENABLED } from "@cockpit-context/env/server";
+import {
+  ADMIN_EMAILS,
+  env,
+  FORCE_SSO,
+  resolveAppName,
+  SSO_ENABLED,
+} from "@cockpit-context/env/server";
 import {
   isEmailConfigured,
   queueEmail,
@@ -70,6 +76,12 @@ import {
   snapshotSignUpRequest,
 } from "./signup-response.js";
 import { TWO_FACTOR_ALLOW_PASSWORDLESS_ENROLLMENT } from "./two-factor-policy.js";
+import {
+  resolveTwoFactorIssuer,
+  rewriteTwoFactorTotpResponse,
+  TWO_FACTOR_ENABLE_PATH,
+  TWO_FACTOR_TOTP_URI_PATHS,
+} from "./two-factor-totp-uri.js";
 import { createUserCreateBeforeHook } from "./user-create-hook.js";
 import { cleanupBeforeUserDeletion } from "./user-deletion-hooks.js";
 import { withVerificationCallback } from "./verification-callback.js";
@@ -77,6 +89,8 @@ import { withVerificationCallback } from "./verification-callback.js";
 const ssoEnabled = SSO_ENABLED;
 const forceSso = FORCE_SSO;
 const isCrossOrigin = !!env.CORS_ORIGIN;
+const twoFactorIssuer = resolveTwoFactorIssuer(resolveAppName());
+const twoFactorPublicOrigin = env.CORS_ORIGIN ?? env.BETTER_AUTH_URL;
 const cookieConfig = resolveAuthCookieConfig({
   betterAuthUrl: env.BETTER_AUTH_URL,
   nodeEnv: env.NODE_ENV,
@@ -224,6 +238,10 @@ export const passwordPepper = createPasswordPepper({
 });
 
 export const auth = betterAuth({
+  // Drives Better Auth's fallback TOTP issuer on `/two-factor/get-totp-uri`
+  // (cookies keep their explicit `cookieConfig.cookiePrefix` and MCP/JWT
+  // issuers keep `<BETTER_AUTH_URL>/api/auth`).
+  appName: twoFactorIssuer,
   // Reset consumption, mailbox proof and password commit share one transaction.
   // Signup locale reads and SMTP retain Better Auth's nontransactional behavior.
   database: createCredentialSetupAdapter({ emailConfigured }),
@@ -453,6 +471,11 @@ export const auth = betterAuth({
         });
       }
 
+      if (ctx.path === TWO_FACTOR_ENABLE_PATH && ctx.body && typeof ctx.body === "object") {
+        // Never allow callers to override the deployment's configured TOTP issuer.
+        (ctx.body as Record<string, unknown>).issuer = twoFactorIssuer;
+      }
+
       if (ctx.path === "/oauth2/token") {
         await snapshotOauthTokenRequest({
           prisma: prisma as unknown as OauthRevokePrisma,
@@ -493,6 +516,13 @@ export const auth = betterAuth({
         });
       }
 
+      if (TWO_FACTOR_TOTP_URI_PATHS.has(ctx.path)) {
+        return rewriteTwoFactorTotpResponse(ctx, {
+          displayName: twoFactorIssuer,
+          publicOrigin: twoFactorPublicOrigin,
+        });
+      }
+
       if (ctx.path === "/oauth2/token") {
         await enforceOauthRefreshRevokeFence({
           prisma: prisma as unknown as OauthRevokePrisma,
@@ -514,7 +544,7 @@ export const auth = betterAuth({
       ...adminPluginAccess,
     }),
     twoFactor({
-      issuer: "Cockpit Context",
+      issuer: twoFactorIssuer,
       // SSO-only users have no credential password to confirm. Better Auth
       // still requires a password whenever a credential account exists, so
       // this lets an authenticated SSO session enroll without weakening the

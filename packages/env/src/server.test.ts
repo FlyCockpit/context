@@ -218,17 +218,20 @@ describe("server env startup guards — admin lockout", () => {
 });
 
 describe("server env — resolveAppName", () => {
-  it("defaults to App when unset or empty (Docker exports empty-string ARGs)", async () => {
+  it("defaults to Cockpit Context when unset, empty, or whitespace-only (Docker exports empty-string ARGs)", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const mod = await importServerEnv();
     expect(mod.resolveAppName(undefined)).toBe("Cockpit Context");
     expect(mod.resolveAppName("")).toBe("Cockpit Context");
+    expect(mod.resolveAppName("   ")).toBe("Cockpit Context");
   });
 
-  it("passes through a configured name via the canonical web schema", async () => {
+  it("trims and passes through a configured name via the canonical web schema", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const mod = await importServerEnv();
     expect(mod.resolveAppName("Acme")).toBe("Acme");
+    expect(mod.resolveAppName("  Acme Context  ")).toBe("Acme Context");
+    expect(mod.resolveAppName(`  ${"x".repeat(80)}  `)).toBe("x".repeat(80));
   });
 
   it("fails fast on names the client schema rejects", async () => {
