@@ -24,6 +24,7 @@ export {
   isTransientModelError,
   MAX_FAILOVER_CANDIDATES,
 } from "./retry";
+export { assertPortableJsonToolSchema, assertPortableToolSchema } from "./tool-schemas";
 export {
   buildRetrieveToolResultTool,
   DEGRADED_TRUNCATION_MARKER,

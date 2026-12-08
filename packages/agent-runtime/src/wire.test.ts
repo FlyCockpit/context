@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { DEFAULT_MAX_OUTPUT_TOKENS } from "./adapters";
 import { runAgentLoop } from "./loop";
-import type { AgentLoopOptions, AgentUsage, ModelApi } from "./types";
+import type { AgentLoopOptions, AgentUsage, ModelApi, ResultStore } from "./types";
 
 // The real adapters and the real `chat()`, with only `fetch` replaced: what these tests
 // read is the request body each SDK actually sends and the usage the loop reports from
@@ -33,6 +33,24 @@ const sse = (events: unknown[], headers: Record<string, string> = {}, named = fa
 const answer = (api: ModelApi, id: string, headers: Record<string, string> = {}) =>
   sse(answers[api](id), headers, api === "messages");
 
+const responsesEnvelope = (id: string) => ({
+  id,
+  object: "response",
+  created_at: 1,
+  model: "m",
+  status: "in_progress",
+  output: [],
+  error: null,
+  incomplete_details: null,
+  tools: [],
+  tool_choice: "auto",
+  parallel_tool_calls: true,
+  temperature: null,
+  top_p: null,
+  metadata: {},
+  instructions: null,
+});
+
 /** One streamed text answer, with OpenRouter's `usage.cost`, in each API's wire format. */
 const answers: Record<ModelApi, (id: string) => unknown[]> = {
   "chat-completions": (id) => {
@@ -50,23 +68,7 @@ const answers: Record<ModelApi, (id: string) => unknown[]> = {
     ];
   },
   responses: (id) => {
-    const response = {
-      id,
-      object: "response",
-      created_at: 1,
-      model: "m",
-      status: "in_progress",
-      output: [],
-      error: null,
-      incomplete_details: null,
-      tools: [],
-      tool_choice: "auto",
-      parallel_tool_calls: true,
-      temperature: null,
-      top_p: null,
-      metadata: {},
-      instructions: null,
-    };
+    const response = responsesEnvelope(id);
     const message = {
       id: "msg_1",
       type: "message",
@@ -411,6 +413,71 @@ describe("on the wire: chat-completions tool call cut off at the ceiling", () =>
       ]);
     });
   }
+});
+
+it("runs a Gemini Responses tool call with TanStack's synthesized nulls removed", async () => {
+  const response = responsesEnvelope("gen-tool");
+  const item = {
+    type: "function_call",
+    id: "fc_1",
+    call_id: "call_1",
+    name: "retrieve_tool_result",
+    arguments: '{"id":"abc123","offset":null,"limit":null}',
+    status: "completed",
+  };
+  const sent = stubFetch([
+    () =>
+      sse([
+        { type: "response.created", sequence_number: 0, response },
+        {
+          type: "response.output_item.added",
+          sequence_number: 1,
+          output_index: 0,
+          item: { ...item, arguments: "", status: "in_progress" },
+        },
+        {
+          type: "response.function_call_arguments.done",
+          sequence_number: 2,
+          output_index: 0,
+          item_id: item.id,
+          name: item.name,
+          arguments: item.arguments,
+        },
+        { type: "response.output_item.done", sequence_number: 3, output_index: 0, item },
+        {
+          type: "response.completed",
+          sequence_number: 4,
+          response: { ...response, status: "completed", output: [item] },
+        },
+      ]),
+    () => answer("responses", "gen-final"),
+  ]);
+  const get = vi.fn<ResultStore["get"]>(async (_id, offset) => ({
+    slice: "body",
+    offset,
+    total: 4,
+    untrusted: false,
+    hasMore: false,
+  }));
+  const { result } = await run("responses", {
+    model: { api: "responses", model: "google/gemini-test", apiKey: "test-key" },
+    resultStore: { put: async () => {}, get },
+  });
+  expect(result.stopReason).toBe("completed");
+  expect(get).toHaveBeenCalledExactlyOnceWith("abc123", 0, 16_000);
+  expect(sent).toHaveLength(2);
+  expect(sent[0]?.body.tools).toMatchObject([
+    {
+      name: item.name,
+      strict: false,
+      parameters: {
+        properties: {
+          offset: { type: "integer", nullable: true },
+          limit: { type: "integer", nullable: true },
+        },
+      },
+    },
+  ]);
 });
 
 describe("on the wire: failed attempts", () => {

@@ -10,6 +10,8 @@ Tokens and OAuth connections are managed in Cockpit Context under **Access → M
 
 ## Tools
 
+`tools/list` advertises portable JSON Schema. Provider-specific lowering happens when Cockpit Context sends its investigation tools to a model. [Portable tool schemas](./development.md#portable-tool-schemas)
+
 | Tool | What it does |
 |---|---|
 | `list_dependencies` | Your packages: `identifier`, `display_name`, `ecosystem`, `default_ref`, and the versions already checked out |

@@ -144,7 +144,13 @@ export function buildExploreTools(root: string, options: ExploreToolsOptions = {
       "Read a specific text file once you have narrowed it down. Lines are returned as `N|content` with 1-based numbering. Use offset/limit to page large files.",
     inputSchema: z.object({
       path: z.string().min(1).describe("File path relative to the explore root"),
-      offset: z.number().int().min(1).optional().describe("1-based start line (default 1)"),
+      offset: z
+        .number()
+        .int()
+        .min(1)
+        .max(1_000_000_000)
+        .optional()
+        .describe("1-based start line (default 1)"),
       limit: z
         .number()
         .int()

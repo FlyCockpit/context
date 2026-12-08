@@ -36,6 +36,21 @@ Each checkout has its own local database (`pnpm db:worktree`). `pnpm db:reset:lo
 
 Use the [migration workflow](./schema-migrations.md) and [change recipe](./schema-changes-recipe.md). Projections are disclosure boundaries: typed Prisma selects, no result casts that conceal over-disclosure. Monetary values are integer minor units; public slugs are human-readable. Models need stable IDs/timestamps and indexed ownership/foreign-key relations. Use mapped database names for renames and two releases for type transitions.
 
+## Portable tool schemas
+
+Every investigation turn includes its full tool list. Define each tool's input as a plain Zod object and validate its arguments before execution. `defineTool` checks the JSON Schema generated for models. MCP registration checks its own generated schema with the same lint. [MCP clients receive that schema directly.](./mcp.md#tools)
+
+- Use safe names. Tool names start with a letter or underscore and use up to 64 letters, digits, underscores or hyphens. Property names also start with a letter or underscore, use up to 64 letters, digits or underscores, and contain no hyphens.
+- Use optional fields for omittable values, string enums for fixed choices, and arrays with a single item schema. A union can use nested `anyOf` if its generated schemas carry concrete types.
+- Bound both ends of integers. Use named object properties or arrays of entries for structured data. An argument-less tool can have an empty root object.
+- Keep the schema self-contained. Avoid references, records, tuples, nullable fields, type arrays, `const` and root unions. Describe cross-field rules and enforce them in Zod.
+
+OpenRouter Chat Completions uses TanStack's non-strict conversion. Responses uses TanStack's strict conversion to close objects and make optional fields required and nullable. Anthropic Messages uses its own conversion on every target. Gemini targets on Chat Completions and Responses use the same conversion first, then the HTTP request carries a copy in Gemini's function-declaration dialect. The copy uses `nullable: true` for synthesized nulls, keeps only supported schema fields and omits `parameters` on tools without arguments. Chat Completions omits `strict` and Responses sends `strict: false`. TanStack still removes the nulls it introduced before Zod validates the arguments.
+
+Gemini detection uses a `google/` route, a model ID containing `gemini`, or a Google Generative Language or Vertex AI hostname. Use the actual model ID when a gateway alias would hide the family.
+
+`pnpm test:live` sends one billed turn with the full tool list on strict OpenAI Responses, Anthropic Messages, and both Gemini wires via OpenRouter. It runs locally with a shell-provided `MODEL_API_KEY` and skips if the key is absent. The default suite uses captured HTTP requests and blocks outbound I/O.
+
 ## Writing about dangerous commands
 
 A display-only mention is not an invocation. `destructive:audited` marks proven-inert documentation/test text; it never authorizes executing destructive commands or exempts an entire file. Executable exceptions are exact path/line-hash/count entries in `scripts/policy-checks.sh`, independently reviewed against AGENTS. Keep command-boundary deny rules in `scripts/claude-hooks/pre-tool-use.mjs` and agent rules aligned. On harnesses without that hook, retain sandbox/approval controls and use focused reviewed diffs; never treat absent enforcement as permission.

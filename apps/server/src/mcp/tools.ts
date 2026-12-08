@@ -1,5 +1,6 @@
 import { cockpitContextRateBudget } from "@cockpit-context/api/lib/rate-budgets";
 import { env } from "@cockpit-context/env/server";
+import { assertPortableJsonToolSchema } from "@cockpit-context/explore";
 import type {
   CallToolResult,
   McpRequestContext,
@@ -68,6 +69,7 @@ function advertisedSchema(tool: McpToolDefinition): StandardSchemaWithJSON {
     unknown
   >;
   const { $schema: _ignored, ...schema } = json;
+  assertPortableJsonToolSchema(tool.name, schema);
   return {
     "~standard": {
       version: 1,

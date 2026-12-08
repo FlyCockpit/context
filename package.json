@@ -12,6 +12,7 @@
     "dev:raw": "turbo dev",
     "build": "turbo build",
     "test": "turbo run test",
+    "test:live": "vitest run --config vitest.live.config.ts packages/explore/src/schema-portability.live.test.ts",
     "check-types": "turbo check-types && pnpm check-types:scripts",
     "check-types:scripts": "tsc -p tsconfig.scripts.json",
     "lint": "biome lint . && pnpm policy:prisma-query-casts && pnpm lint:design",

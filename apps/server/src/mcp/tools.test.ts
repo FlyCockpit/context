@@ -94,6 +94,45 @@ describe("registerMcpTools", () => {
     expect(registered(undefined)).not.toContain("propose_dependency");
   });
 
+  it("lists the advertised schemas through the SDK", async () => {
+    const { createMcpTransport } = await import("./handler");
+    const transport = createMcpTransport();
+    const authInfo = { token: "[verified]", clientId: "c", scopes: ["mcp"] };
+    bindMcpToolDispatch(authInfo, dispatch());
+    try {
+      const response = await transport.fetch(
+        new Request("http://internal/mcp", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        }),
+        { authInfo },
+      );
+      expect(response.status).toBe(200);
+      const data = (await response.text()).split("\n").find((line) => line.startsWith("data:"));
+      if (!data) throw new Error("missing tools/list event");
+      const { result } = JSON.parse(data.slice(5)) as {
+        result: { tools: Array<{ name: string; inputSchema: unknown }> };
+      };
+      expect(result.tools.map((tool) => tool.name)).toEqual(registered(dispatch()));
+      for (const listed of result.tools) {
+        const tool = MCP_TOOLS.find((entry) => entry.name === listed.name);
+        if (!tool) throw new Error(`unexpected tool: ${listed.name}`);
+        const { $schema: _ignored, ...canonical } = z.toJSONSchema(tool.input, {
+          io: "input",
+          unrepresentable: "any",
+        });
+        expect(listed.inputSchema).toEqual(canonical);
+      }
+      expect(result.tools[0]?.inputSchema).toEqual({ type: "object", properties: {} });
+    } finally {
+      await transport.close();
+    }
+  });
+
   it("advertises descriptions that steer the agent", () => {
     const query = MCP_TOOLS.find((tool) => tool.name === "query_dependency");
     expect(query?.description).toContain("list_dependencies first");

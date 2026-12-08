@@ -4,11 +4,13 @@ import { createOpenRouterResponsesText, createOpenRouterText } from "@tanstack/a
 
 import { withWireTruncation } from "./chat-truncation";
 import { messagesFetch } from "./messages-compat";
+import { isGeminiTarget, withGeminiToolSchemas } from "./tool-schemas";
 import type { AgentModel } from "./types";
 
 type OpenRouterModel = Parameters<typeof createOpenRouterText>[0];
 type OpenRouterResponsesModel = Parameters<typeof createOpenRouterResponsesText>[0];
 type AnthropicModel = Parameters<typeof createAnthropicChat>[0];
+type OpenRouterConfig = NonNullable<Parameters<typeof createOpenRouterText>[2]>;
 
 /** OpenRouter's API root, the default endpoint for every {@link AgentModel.api}. */
 const DEFAULT_MODEL_BASE_URL = "https://openrouter.ai/api/v1";
@@ -148,10 +150,16 @@ export const createModelAdapter = (
   // over between models. Both SDKs retry on their own by default — the OpenRouter SDK
   // backs off on every 5xx for up to an hour — which would hide a failure from it until
   // the run's wall-clock deadline. So each SDK's own retries are off.
-  const openRouterConfig = {
-    retryConfig: { strategy: "none" as const },
+  const openRouterConfig: OpenRouterConfig = {
+    retryConfig: { strategy: "none" },
     ...(model.baseUrl ? { serverURL: model.baseUrl } : {}),
   };
+  if (isGeminiTarget(model)) {
+    // Both SDK paths use only request(Request). The config names the SDK class,
+    // whose private state prevents assigning a structural client without a cast.
+    const httpClient = { request: withGeminiToolSchemas() };
+    openRouterConfig.httpClient = httpClient as NonNullable<OpenRouterConfig["httpClient"]>;
+  }
   switch (model.api) {
     case "chat-completions": {
       // A tool call cut off at the ceiling reads as one (chat-truncation.ts).

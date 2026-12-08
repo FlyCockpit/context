@@ -414,8 +414,13 @@ async function renderWorkspaceSymbols(
 
 const positionSchema = {
   path: z.string().min(1).describe("File path relative to the explore root"),
-  line: z.number().int().min(1).describe("1-based line, as `read` numbers it"),
-  column: z.number().int().min(1).describe("1-based column of the symbol on that line"),
+  line: z.number().int().min(1).max(1_000_000_000).describe("1-based line, as `read` numbers it"),
+  column: z
+    .number()
+    .int()
+    .min(1)
+    .max(1_000_000_000)
+    .describe("1-based column of the symbol on that line"),
 };
 
 const limitSchema = z

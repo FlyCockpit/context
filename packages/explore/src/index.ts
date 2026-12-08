@@ -1,3 +1,5 @@
+export { assertPortableJsonToolSchema } from "@cockpit-context/agent-runtime";
+
 export {
   exploreGlob,
   exploreGrepJs,
