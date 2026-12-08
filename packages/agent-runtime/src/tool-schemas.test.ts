@@ -36,7 +36,7 @@ describe("assertPortableToolSchema — the canonical subset", () => {
     expect(issuesOf("search_posts", schema)).toBe("");
     // A large bound on a non-integer number is a real bound, not a bare .int().
     expect(issuesOf("measure", z.object({ magnitude: z.number().max(1e18) }))).toBe("");
-    // An argument-less tool is portable; the Gemini wire drops its `parameters`.
+    // Each wire handles an argument-less tool's empty root schema.
     expect(issuesOf("current_time", z.object({}))).toBe("");
   });
 
@@ -318,20 +318,22 @@ describe("lowerRequestToolsForGemini — both wire shapes", () => {
     });
   });
 
-  it("lowers Responses tools (parameters on the tool itself)", () => {
-    const body = {
-      tools: [
-        {
-          type: "function",
-          name: "current_time",
-          parameters: { type: "object", properties: {}, additionalProperties: false },
-          strict: true,
-        },
-      ],
-    };
-    lowerRequestToolsForGemini(body);
-    // Responses may read a missing `strict` as true, so it is sent as false.
-    expect(body.tools[0]).toEqual({ type: "function", name: "current_time", strict: false });
+  it.each([
+    [
+      "empty",
+      { parameters: { type: "object", properties: {}, required: [], additionalProperties: false } },
+    ],
+    ["null", { parameters: null }],
+    ["omitted", {}],
+  ])("sends an explicit empty schema on Responses when parameters are %s", (_label, input) => {
+    const tool = { type: "function", name: "current_time", strict: true, ...input };
+    lowerRequestToolsForGemini({ tools: [tool] });
+    expect(tool).toEqual({
+      type: "function",
+      name: "current_time",
+      strict: false,
+      parameters: { type: "object", properties: {} },
+    });
   });
 
   it("leaves a body without tools alone", () => {

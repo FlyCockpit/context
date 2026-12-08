@@ -1,4 +1,6 @@
+import { defineTool } from "@cockpit-context/agent-runtime";
 import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import { runExploreAgent } from "./run-explore-agent";
 import {
@@ -20,6 +22,13 @@ vi.mock("@cockpit-context/agent-runtime", async (importOriginal) => {
 const apiKey = process.env.MODEL_API_KEY;
 const openRouterOrigin = "https://openrouter.ai";
 const maxSpendUsd = 1;
+const noArguments = defineTool({
+  name: "no_arguments",
+  description: "An empty tool used to exercise the provider's argument-less form.",
+  inputSchema: z.object({}),
+  execute: () => null,
+});
+
 const cases = [
   {
     api: "responses",
@@ -53,6 +62,7 @@ describe.skipIf(!apiKey)("live full-tool declarations through OpenRouter", () =>
   it.each(cases)(
     "$api $model",
     async ({ api, model, path, outputField }) => {
+      const withEmptyTool = model.startsWith("google/");
       // Check the actual outgoing request and bound the number of paid attempts.
       const networkFetch = globalThis.fetch;
       let attempts = 0;
@@ -70,7 +80,22 @@ describe.skipIf(!apiKey)("live full-tool declarations through OpenRouter", () =>
           [key: string]: unknown;
           tools: Array<{ name?: string; function?: { name: string } }>;
         };
-        expect(body.tools.map((tool) => tool.function?.name ?? tool.name)).toEqual(fullToolNames);
+        const functions = body.tools.map((tool) => tool.function ?? tool);
+        expect(functions.map((tool) => tool.name)).toEqual(
+          withEmptyTool
+            ? [...fullToolNames.slice(0, -2), noArguments.name, ...fullToolNames.slice(-2)]
+            : fullToolNames,
+        );
+        if (withEmptyTool) {
+          const tool = functions.find((fn) => fn.name === noArguments.name);
+          if (api === "responses") {
+            expect(tool).toHaveProperty("strict", false);
+            expect(tool).toHaveProperty("parameters", { type: "object", properties: {} });
+          } else {
+            expect(tool).not.toHaveProperty("strict");
+            expect(tool).not.toHaveProperty("parameters");
+          }
+        }
         expect(body[outputField]).toBe(schemaSmokeMaxOutputTokens);
         // Reserve $5/M input and $30/M output, above the selected models' rates.
         // UTF-8 bytes overestimate the text input tokens, with extra room for framing.
@@ -98,6 +123,7 @@ describe.skipIf(!apiKey)("live full-tool declarations through OpenRouter", () =>
           api,
           model,
           apiKey,
+          ...(withEmptyTool ? { extraTools: [noArguments] } : {}),
           timeoutMs: 45_000,
         });
         expect(status).toBe(200);

@@ -106,7 +106,9 @@ it.each(["chat-completions", "responses"] as const)(
       if (api === "responses") expect(tool.strict).toBe(false);
       else expect(tool).not.toHaveProperty("strict");
       if (tool.name === noArguments.name) {
-        expect(tool).not.toHaveProperty("parameters");
+        if (api === "responses")
+          expect(tool.parameters).toEqual({ type: "object", properties: {} });
+        else expect(tool).not.toHaveProperty("parameters");
         continue;
       }
       expect(tool.parameters?.type).toBe("object");
