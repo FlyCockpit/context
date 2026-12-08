@@ -18,10 +18,10 @@
   },
   "dependencies": {
     "@cockpit-context/agent-runtime": "workspace:*",
-    "minimatch": "11.0.9",
+    "minimatch": "11.0.10",
     "pyright": "catalog:",
     "typescript": "catalog:",
-    "vscode-languageserver-protocol": "3.18.5",
+    "vscode-languageserver-protocol": "3.18.7",
     "zod": "catalog:"
   },
   "devDependencies": {
