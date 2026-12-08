@@ -4,13 +4,12 @@ All notable changes are documented here using [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
-### Changed
-
-- 2FA authenticator `otpauth://` URIs now derive their issuer and label from the configured display name (`VITE_APP_NAME`, defaulting to `Cockpit Context`, sanitized of colons) and include a URL-encoded `image` parameter pointing at `<origin>/pwa-512x512.png`; existing enrolments continue working unchanged.
+## [1.1.1] - 2026-12-08
 
 ### Fixed
 
-- Keep investigation and MCP tool schemas portable, and send Gemini-compatible tool declarations over Chat Completions and Responses.
+- Investigation and MCP tool schemas now work with every supported model provider, including tools without arguments on Gemini Responses.
+- New authenticator enrollments use the configured app name and logo.
 
 ## [1.1.0] - 2026-12-06
 

@@ -191,6 +191,7 @@ export const RULES: readonly Rule[] = [
       "tsconfig.scripts.json",
       "turbo.json",
       "vitest.config.ts",
+      "vitest.live.config.ts",
     ],
     suites: [],
   },
