@@ -4,6 +4,10 @@ All notable changes are documented here using [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Changed
+
+- New MCP tokens, fallback password links, and authenticator setup secrets and recovery codes are hidden by default, with controls to reveal or copy them.
+
 ## [1.1.1] - 2026-12-08
 
 ### Fixed

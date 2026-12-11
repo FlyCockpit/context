@@ -1,29 +1,70 @@
 import { Button } from "@cockpit-context/ui/components/button";
+import { CodeSnippet } from "@cockpit-context/ui/components/code-snippet";
 import { CopyField } from "@cockpit-context/ui/components/copy-field";
 import { DialogFooter } from "@cockpit-context/ui/components/dialog";
 import { toast } from "@cockpit-context/ui/components/sileo";
-import { TriangleAlert } from "lucide-react";
-import type { ReactNode } from "react";
+import { Eye, EyeOff, TriangleAlert } from "lucide-react";
+import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-/**
- * A secret shown exactly once (ported from ws-model-proxy): a warning, the
- * value in a `CopyField`, any setup snippets, and an explicit "Done" that
- * closes the view. The parent drops the value from state on close, so it
- * never renders again.
- */
+const SECRET_MASK = "••••••••";
+
+/** A masked copy control, with the warning and Done action for one-time token setup. */
 export function SecretReveal({
   value,
-  copyLabel,
+  secretPart,
+  multiline = false,
+  label,
+  onCopied,
   onDone,
   children,
 }: {
   value: string;
-  copyLabel: string;
-  onDone: () => void;
+  /** Verbatim credential inside an otherwise visible command or config. */
+  secretPart?: string;
+  multiline?: boolean;
+  label: string;
+  onCopied?: () => void;
+  onDone?: () => void;
   children?: ReactNode;
 }) {
   const { t } = useTranslation(["dashboard", "common", "errors"]);
+  const [visible, setVisible] = useState(false);
+  const masked = secretPart
+    ? value.replaceAll(secretPart, SECRET_MASK)
+    : value.replace(/[^\n]+/g, SECRET_MASK);
+  const toggleLabel = visible
+    ? t("common:actions.hideSecret", { label })
+    : t("common:actions.showSecret", { label });
+  const copyProps = {
+    className: "min-w-0 flex-1",
+    displayValue: visible ? value : masked,
+    copyLabel: t("common:actions.copySecret", { label }),
+    onCopied: onCopied ?? (() => toast.success(t("common:actions.copied"))),
+    onCopyError: () => toast.error(t("errors:couldNotCopySecret")),
+  };
+  const field = (
+    <div className="flex min-w-0 items-start gap-2">
+      {multiline ? (
+        <CodeSnippet code={value} wrap {...copyProps} />
+      ) : (
+        <CopyField value={value} {...copyProps} />
+      )}
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        className="min-h-[44px] min-w-[44px] shrink-0"
+        aria-label={toggleLabel}
+        title={toggleLabel}
+        onClick={() => setVisible(!visible)}
+      >
+        {visible ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+      </Button>
+    </div>
+  );
+  if (!onDone) return field;
+
   return (
     <div className="flex min-w-0 flex-col gap-4" data-secret-reveal>
       <div
@@ -41,12 +82,7 @@ export function SecretReveal({
           </p>
         </div>
       </div>
-      <CopyField
-        value={value}
-        copyLabel={copyLabel}
-        onCopied={() => toast.success(t("common:actions.copied"))}
-        onCopyError={() => toast.error(t("errors:couldNotCopy"))}
-      />
+      {field}
       {children}
       {/* Sticky in the dialog body: "Done" never scrolls out of view. */}
       <DialogFooter className="mt-0">

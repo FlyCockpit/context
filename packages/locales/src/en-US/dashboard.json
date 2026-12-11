@@ -157,16 +157,16 @@
       "created": {
         "title": "Your new token",
         "description": "Save this token before closing. Client setup tested with Claude Code 2.1.332 and Codex CLI 0.172.0.",
-        "copyToken": "Copy token",
+        "tokenLabel": "token",
         "claudeCode": "Claude Code",
         "claudeCodeHint": "Add --scope user to use it in every project. Don’t commit a token to a shared .mcp.json.",
-        "copyCommand": "Copy Claude Code command",
+        "commandLabel": "Claude Code command",
         "other": "Other clients",
         "clientLabel": "Add it to",
         "jsonHint": "The usual MCP config for clients that read JSON. Keep the file out of shared repositories.",
-        "copyJson": "Copy JSON config",
+        "jsonLabel": "JSON config",
         "codex": "Codex",
-        "copyCodex": "Copy Codex commands",
+        "codexLabel": "Codex commands",
         "codexHint": "Run these commands in the shell that will launch Codex. The token lasts for that shell session; store it securely for future sessions and keep it out of shared files."
       },
       "form": {

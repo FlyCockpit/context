@@ -316,7 +316,7 @@
     "revealLinkTitle": "Cuenta creada",
     "revealNotEmailedDescription": "La cuenta para {{email}} fue creada, pero no se envió ningún correo. Envíale este enlace por otro canal para que elija su contraseña.",
     "setPasswordLinkLabel": "Enlace para establecer la contraseña",
-    "copySetPasswordLinkAriaLabel": "Copiar enlace para establecer la contraseña",
+    "setPasswordLinkActionLabel": "el enlace para establecer la contraseña",
     "setPasswordLinkHint": "El enlace funciona una sola vez y vence {{expires}}. Solo se muestra aquí. Si vence sin usarse, envíale uno nuevo con “Enviar enlace de contraseña…” en las acciones del usuario.",
     "sharedLink": "Ya copié el enlace",
     "revealDone": "Listo",

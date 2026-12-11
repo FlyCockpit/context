@@ -1,8 +1,7 @@
-import { CodeSnippet } from "@cockpit-context/ui/components/code-snippet";
-import { CopyField } from "@cockpit-context/ui/components/copy-field";
 import { toast } from "@cockpit-context/ui/components/sileo";
 import { useTranslation } from "react-i18next";
 
+import { SecretReveal } from "@/components/access/secret-reveal";
 import { LazyQRCode } from "@/components/lazy-qr-code";
 
 function secretFromTotpURI(totpURI: string) {
@@ -23,7 +22,7 @@ export function TwoFactorSetupDetails({
   manualPrompt: string;
   backupCodesLabel: string;
 }) {
-  const { t } = useTranslation(["auth", "errors"]);
+  const { t } = useTranslation("auth");
   const secret = secretFromTotpURI(totpURI);
 
   return (
@@ -43,11 +42,10 @@ export function TwoFactorSetupDetails({
       <div className="space-y-2">
         <p className="text-sm text-muted-foreground">{manualPrompt}</p>
         {secret ? (
-          <CopyField
+          <SecretReveal
             value={secret}
-            copyLabel={t("auth:twoFactor.copySecretAriaLabel")}
+            label={t("auth:twoFactor.setupKeyActionLabel")}
             onCopied={() => toast.success(t("auth:twoFactor.secretCopied"))}
-            onCopyError={() => toast.error(t("errors:couldNotCopy"))}
           />
         ) : null}
       </div>
@@ -55,11 +53,11 @@ export function TwoFactorSetupDetails({
       {backupCodes.length > 0 ? (
         <div className="space-y-2">
           <p className="text-sm font-medium">{backupCodesLabel}</p>
-          <CodeSnippet
-            code={backupCodes.join("\n")}
-            copyLabel={t("auth:twoFactor.copyBackupCodesAriaLabel")}
+          <SecretReveal
+            value={backupCodes.join("\n")}
+            multiline
+            label={t("auth:twoFactor.backupCodesActionLabel")}
             onCopied={() => toast.success(t("auth:twoFactor.backupCodesCopied"))}
-            onCopyError={() => toast.error(t("errors:couldNotCopy"))}
           />
         </div>
       ) : null}

@@ -2,6 +2,7 @@
   "badRequest": "Esa solicitud no era válida.",
   "conflict": "Eso entra en conflicto con un registro existente.",
   "couldNotCopy": "No se pudo copiar — por favor selecciona y copia manualmente.",
+  "couldNotCopySecret": "No se pudo copiar. Si el valor está oculto, muéstralo y luego selecciónalo y cópialo manualmente.",
   "forbidden": "No tienes acceso a esto.",
   "generic": "Algo no funcionó. Intenta de nuevo.",
   "notFound": "Eso no se encontró.",

@@ -17,7 +17,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@cockpit-context/ui/components/card";
-import { CopyField } from "@cockpit-context/ui/components/copy-field";
 import {
   Dialog,
   DialogContent,
@@ -44,6 +43,7 @@ import { Archive, ArchiveRestore, KeyRound, MoreVertical, Plus, Shield, Trash } 
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
+import { SecretReveal } from "@/components/access/secret-reveal";
 import { RoleChangeDialog, type RoleChangeTarget } from "@/components/admin/role-change-dialog";
 import { userChangeErrorKey } from "@/components/admin/user-change-error";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
@@ -706,7 +706,7 @@ function RevealInviteDialog({
   reveal: InviteReveal | null;
   onClose: () => void;
 }) {
-  const { t, i18n } = useTranslation(["admin", "common", "errors"]);
+  const { t, i18n } = useTranslation(["admin", "common"]);
   const email = reveal?.email ?? "";
   // The server's own expiry for the token, so the copy states the real one.
   const expires = reveal ? formatRelativeTime(reveal.expiresAt.getTime(), i18n.language) : "";
@@ -744,11 +744,10 @@ function RevealInviteDialog({
         {linkUrl ? (
           <div className="min-w-0 space-y-1.5">
             <Label>{t("admin:users.setPasswordLinkLabel")}</Label>
-            <CopyField
+            <SecretReveal
               value={linkUrl}
-              copyLabel={t("admin:users.copySetPasswordLinkAriaLabel")}
+              label={t("admin:users.setPasswordLinkActionLabel")}
               onCopied={() => toast.success(t("admin:users.linkCopied"))}
-              onCopyError={() => toast.error(t("errors:couldNotCopy"))}
             />
             <p className="text-xs text-muted-foreground">
               {t(

@@ -46,6 +46,14 @@ describe("CopyField", () => {
     expect(html).toMatch(/<button[^>]*min-h-\[44px\][^>]*min-w-\[44px\]/);
     expect(html).toContain('aria-label="Copy"');
   });
+
+  it("renders the display override without putting the clipboard value in the markup", () => {
+    const masked = renderToStaticMarkup(
+      <CopyField displayValue="••••••••" value="example-secret" copyLabel="Copy" />,
+    );
+    expect(masked).toContain("••••••••");
+    expect(masked).not.toContain("example-secret");
+  });
 });
 
 describe("CodeSnippet", () => {
@@ -78,5 +86,13 @@ describe("CodeSnippet", () => {
       renderToStaticMarkup(<CodeSnippet code="x" copyLabel="Copy" wrap />),
     ).slot("code-snippet-pre");
     expect(wrapped.classes).toContain("whitespace-pre-wrap");
+  });
+
+  it("renders only the display override when supplied", () => {
+    const masked = renderToStaticMarkup(
+      <CodeSnippet displayValue="Bearer ••••••••" code="Bearer example-secret" copyLabel="Copy" />,
+    );
+    expect(masked).toContain("Bearer ••••••••");
+    expect(masked).not.toContain("example-secret");
   });
 });

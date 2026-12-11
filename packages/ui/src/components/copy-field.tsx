@@ -6,8 +6,10 @@ import { Check, Copy } from "lucide-react";
 import * as React from "react";
 
 type CopyFieldProps = React.ComponentProps<"div"> & {
-  /** The text placed on the clipboard (and rendered, single-line). */
+  /** The text placed on the clipboard. */
   value: string;
+  /** Optional single-line display text when it differs from the clipboard value. */
+  displayValue?: string;
   /** Translated accessible name for the copy button. */
   copyLabel: string;
   /** Fired after a successful copy — wire toasts at the call site. */
@@ -27,6 +29,7 @@ type CopyFieldProps = React.ComponentProps<"div"> & {
  */
 function CopyField({
   value,
+  displayValue = value,
   copyLabel,
   onCopied,
   onCopyError,
@@ -35,7 +38,7 @@ function CopyField({
 }: CopyFieldProps) {
   const { copied, copy } = useCopyToClipboard();
   const valueRef = React.useRef<HTMLElement>(null);
-  const edges = useScrollEdges(valueRef, value);
+  const edges = useScrollEdges(valueRef, displayValue);
 
   return (
     <div
@@ -52,7 +55,7 @@ function CopyField({
           {...edgeAttributes(edges)}
           className="block overflow-x-auto overscroll-x-contain no-scrollbar scroll-fade-x px-2.5 py-1.5 font-mono text-xs leading-5 whitespace-nowrap"
         >
-          {value}
+          {displayValue}
         </code>
       </div>
       <Button

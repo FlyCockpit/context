@@ -1,6 +1,4 @@
 import { Button } from "@cockpit-context/ui/components/button";
-import { CodeSnippet } from "@cockpit-context/ui/components/code-snippet";
-import { CopyField } from "@cockpit-context/ui/components/copy-field";
 import {
   Dialog,
   DialogContent,
@@ -245,16 +243,14 @@ type SetupClient = "claude" | "codex" | "json";
  * first), so the dialog fits on a phone and "Done" never scrolls away.
  */
 function TokenSetup({ secret, onDone }: { secret: string; onDone: () => void }) {
-  const { t } = useTranslation(["dashboard", "common", "errors"]);
+  const { t } = useTranslation("dashboard");
   const status = useHomeStatus();
   const [client, setClient] = useState<SetupClient>("claude");
   const mcpUrl = status.data?.mcpUrl ?? null;
-  const onCopied = () => toast.success(t("common:actions.copied"));
-  const onCopyError = () => toast.error(t("errors:couldNotCopy"));
   return (
     <SecretReveal
       value={secret}
-      copyLabel={t("dashboard:access.tokens.created.copyToken")}
+      label={t("dashboard:access.tokens.created.tokenLabel")}
       onDone={onDone}
     >
       {mcpUrl ? (
@@ -271,11 +267,11 @@ function TokenSetup({ secret, onDone }: { secret: string; onDone: () => void }) 
           />
           {client === "claude" ? (
             <>
-              <CopyField
+              <SecretReveal
+                key="claude"
                 value={claudeTokenCommand(mcpUrl, secret)}
-                copyLabel={t("dashboard:access.tokens.created.copyCommand")}
-                onCopied={onCopied}
-                onCopyError={onCopyError}
+                secretPart={secret}
+                label={t("dashboard:access.tokens.created.commandLabel")}
               />
               <p className="text-xs text-pretty text-muted-foreground">
                 {t("dashboard:access.tokens.created.claudeCodeHint")}
@@ -283,13 +279,12 @@ function TokenSetup({ secret, onDone }: { secret: string; onDone: () => void }) 
             </>
           ) : client === "codex" ? (
             <>
-              <CodeSnippet
-                code={codexTokenCommand(mcpUrl, secret)}
-                copyLabel={t("dashboard:access.tokens.created.copyCodex")}
-                // Long commands wrap instead of scrolling out of sight on phones.
-                wrap
-                onCopied={onCopied}
-                onCopyError={onCopyError}
+              <SecretReveal
+                key="codex"
+                value={codexTokenCommand(mcpUrl, secret)}
+                secretPart={secret}
+                label={t("dashboard:access.tokens.created.codexLabel")}
+                multiline
               />
               <p className="text-xs text-pretty text-muted-foreground">
                 {t("dashboard:access.tokens.created.codexHint")}
@@ -297,13 +292,12 @@ function TokenSetup({ secret, onDone }: { secret: string; onDone: () => void }) 
             </>
           ) : (
             <>
-              <CodeSnippet
-                code={mcpJsonConfig(mcpUrl, secret)}
-                copyLabel={t("dashboard:access.tokens.created.copyJson")}
-                // Long commands wrap instead of scrolling out of sight on phones.
-                wrap
-                onCopied={onCopied}
-                onCopyError={onCopyError}
+              <SecretReveal
+                key="json"
+                value={mcpJsonConfig(mcpUrl, secret)}
+                secretPart={secret}
+                label={t("dashboard:access.tokens.created.jsonLabel")}
+                multiline
               />
               <p className="text-xs text-pretty text-muted-foreground">
                 {t("dashboard:access.tokens.created.jsonHint")}
@@ -312,7 +306,7 @@ function TokenSetup({ secret, onDone }: { secret: string; onDone: () => void }) 
           )}
         </div>
       ) : status.isError ? (
-        // The token is still shown above; only the snippets need the address.
+        // The token can still be copied above; only the snippets need the address.
         <InlineRetry
           variant="destructive"
           message={t("dashboard:access.mcpUrlFailed")}

@@ -6,8 +6,10 @@ import { Check, Copy } from "lucide-react";
 import * as React from "react";
 
 type CodeSnippetProps = Omit<React.ComponentProps<"div">, "children"> & {
-  /** The snippet — rendered in the `<pre>` and placed on the clipboard. */
+  /** The snippet placed on the clipboard. */
   code: string;
+  /** Optional display text when it differs from the clipboard value. */
+  displayValue?: string;
   /** Translated accessible name for the copy button. */
   copyLabel: string;
   /** Fired after a successful copy — wire toasts at the call site. */
@@ -36,6 +38,7 @@ type CodeSnippetProps = Omit<React.ComponentProps<"div">, "children"> & {
  */
 function CodeSnippet({
   code,
+  displayValue = code,
   copyLabel,
   onCopied,
   onCopyError,
@@ -46,7 +49,7 @@ function CodeSnippet({
 }: CodeSnippetProps) {
   const { copied, copy } = useCopyToClipboard();
   const preRef = React.useRef<HTMLPreElement>(null);
-  const edges = useScrollEdges(preRef, code);
+  const edges = useScrollEdges(preRef, displayValue);
 
   return (
     <div
@@ -64,7 +67,7 @@ function CodeSnippet({
           preClassName,
         )}
       >
-        {code}
+        {displayValue}
       </pre>
       <Button
         type="button"

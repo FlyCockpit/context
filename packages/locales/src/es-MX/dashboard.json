@@ -157,16 +157,16 @@
       "created": {
         "title": "Tu nuevo token",
         "description": "Guarda este token antes de cerrar. Configuración del cliente probada con Claude Code 2.1.332 y Codex CLI 0.172.0.",
-        "copyToken": "Copiar token",
+        "tokenLabel": "el token",
         "claudeCode": "Claude Code",
         "claudeCodeHint": "Agrega --scope user para usarlo en todos tus proyectos. No guardes un token en un .mcp.json compartido.",
-        "copyCommand": "Copiar comando de Claude Code",
+        "commandLabel": "el comando de Claude Code",
         "other": "Otros clientes",
         "clientLabel": "Agregarlo a",
         "jsonHint": "La configuración MCP habitual para clientes que leen JSON. Mantén el archivo fuera de repositorios compartidos.",
-        "copyJson": "Copiar configuración JSON",
+        "jsonLabel": "la configuración JSON",
         "codex": "Codex",
-        "copyCodex": "Copiar comandos de Codex",
+        "codexLabel": "los comandos de Codex",
         "codexHint": "Ejecuta estos comandos en la terminal donde iniciarás Codex. El token queda disponible en esa sesión; guárdalo de forma segura para futuras sesiones y no lo agregues a archivos compartidos."
       },
       "form": {

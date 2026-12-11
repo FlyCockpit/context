@@ -2,6 +2,7 @@
   "badRequest": "That request wasn't valid.",
   "conflict": "That conflicts with an existing record.",
   "couldNotCopy": "Couldn't copy — please select and copy manually.",
+  "couldNotCopySecret": "Couldn't copy. Show the value if it's hidden, then select and copy it manually.",
   "forbidden": "You don't have access to this.",
   "generic": "Something didn't work. Try again.",
   "notFound": "That wasn't found.",

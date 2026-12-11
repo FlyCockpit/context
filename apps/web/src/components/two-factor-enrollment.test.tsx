@@ -57,6 +57,7 @@ vi.mock("@/components/auth/auth-screen", () => ({ AuthCard: () => null }));
 vi.mock("@/components/two-factor-setup-details", () => ({ TwoFactorSetupDetails: () => null }));
 
 import { TwoFactorEnrollment } from "./two-factor-enrollment";
+import { TwoFactorSetupDetails } from "./two-factor-setup-details";
 
 // Exercise the shared form submissions without a browser or real auth IO.
 function renderEnrollment() {
@@ -66,7 +67,7 @@ function renderEnrollment() {
   return { password: harness.forms[0], code: harness.forms[1], tree };
 }
 
-type Node = { props?: { children?: unknown; onClick?: () => void } };
+type Node = { type?: unknown; props?: { children?: unknown; onClick?: () => void } };
 
 /** Every host element and string in a rendered tree, without rendering components. */
 function walk(node: unknown, out: unknown[] = []): unknown[] {
@@ -159,14 +160,18 @@ describe("TwoFactorEnrollment", () => {
     expect(harness.reload).not.toHaveBeenCalled();
   });
 
-  it("shows backup codes and clears the password after enabling TOTP", async () => {
+  it("passes setup material to the shared details and clears the password after enabling TOTP", async () => {
+    const setup = { totpURI: "otpauth://totp/test?secret=EXAMPLE", backupCodes: ["recovery"] };
     harness.enable.mockResolvedValueOnce({
-      data: { method: "totp", totpURI: "otpauth://totp/test", backupCodes: ["recovery"] },
+      data: { method: "totp", ...setup },
     });
     await renderEnrollment().password?.onSubmit({ value: { password: "password" } });
     expect(harness.enable).toHaveBeenCalledWith({ password: "password", method: "totp" });
     expect(harness.state[0]).toBe("backup");
-    expect(harness.state[1]).toEqual({ totpURI: "otpauth://totp/test", backupCodes: ["recovery"] });
+    const details = walk(renderEnrollment().tree).find(
+      (node) => (node as Node | null)?.type === TwoFactorSetupDetails,
+    );
+    expect(details).toMatchObject({ props: setup });
     expect(harness.reset).toHaveBeenCalledOnce();
     expect(harness.reload).not.toHaveBeenCalled();
   });

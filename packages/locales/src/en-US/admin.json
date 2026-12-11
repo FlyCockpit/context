@@ -316,7 +316,7 @@
     "revealLinkTitle": "Account created",
     "revealNotEmailedDescription": "The account for {{email}} was created, but no email was sent. Send them this link through another channel so they can choose their password.",
     "setPasswordLinkLabel": "Set-password link",
-    "copySetPasswordLinkAriaLabel": "Copy set-password link",
+    "setPasswordLinkActionLabel": "set-password link",
     "setPasswordLinkHint": "The link works once and expires {{expires}}. It is only shown here. If it expires unused, send them a new one with “Send password link…” in the user's actions.",
     "sharedLink": "I've copied the link",
     "revealDone": "Done",
