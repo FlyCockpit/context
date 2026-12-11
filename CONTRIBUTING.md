@@ -16,13 +16,19 @@ Read [product boundaries](./docs/product.md) and the [access matrix](./docs/acce
 
 ## Releases
 
-Maintainers publish with the manual Release workflow (`.github/workflows/release.yml`) from `main`. The day before, run it with `dry_run=true`:
+Maintainers publish with one manual Release workflow run from `main`. Match the root, server, and web package versions and give that version a dated, nonempty CHANGELOG section.
 
 ```sh
-gh workflow run release.yml -R FlyCockpit/context --ref main -f version=v1.0.0 -f dry_run=true
+gh workflow run release.yml -R FlyCockpit/context --ref main -f version=vX.Y.Z
 ```
 
-A dry run does every check, the amd64 and arm64 image builds and the image scans, and publishes nothing: no registry login, image push, artifact upload, tag or GitHub release. GitHub Actions caches may still be updated. It accepts a CHANGELOG section that is still Unreleased and a version that is already released, so it can be repeated. Package versions must match and the CHANGELOG section must exist. The run summary says whether it was a dry run. It cannot exercise the GHCR push, the multi-arch tagging or the GitHub release itself.
+The workflow runs the Node and audit checks, builds and scans both architectures, and attests the multi-arch index by digest. It verifies a hidden GitHub draft with a `container-image.txt` asset pinned to that digest. Publishing the draft creates the Git tag. GHCR version and `latest` aliases follow from the same verified digest. GitHub Attestations holds the signature, which the documented `gh attestation verify` command retrieves.
+
+Use **Re-run failed jobs** on the original run after a failure. Before publication, a retry can replace an unfinished draft for that version. If GitHub refuses to create the tag for an old workflow revision after `main` has moved, dispatch from current `main` with the matching package versions and notes.
+
+After publication, the version's Git tag and the published asset identify the verified image. You can dispatch the same version from current `main` to finish pending GHCR alias updates, even after the original run expires. Recovery leaves a newer `latest` in place.
+
+`dry_run=true` is available for optional validation. It runs the Node checks and both local image builds and scans with read-only permissions. It accepts a matching Unreleased CHANGELOG section or an already-released version. GitHub Actions caches may be updated.
 
 ## Issues and pull requests
 

@@ -1,6 +1,8 @@
 # Manual, versioned app container and GitHub releases.
 # `dry_run: true` runs every check and native image build without publishing
 # anything (no push, tag, GitHub release or write permission).
+# Real runs attest a digest-only OCI index, then publish a verified draft
+# before promoting the version and latest aliases in GHCR.
 name: Release
 
 on:
@@ -31,7 +33,7 @@ jobs:
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       version: ${{ steps.release.outputs.version }}
-      image_tag: ${{ steps.release.outputs.image_tag }}
+      published: ${{ steps.state.outputs.published }}
     steps:
       - name: Record run mode
         env:
@@ -40,7 +42,7 @@ jobs:
           if [ "$DRY_RUN" = true ]; then
             echo "Dry run: this run publishes nothing (no image, tag or GitHub release)." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "Release run: this is not a dry run." >> "$GITHUB_STEP_SUMMARY"
+            echo "Release run: publication follows checks and staging." >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,26 +61,28 @@ jobs:
             throw new Error('Run releases from main.');
           }
           const version = process.env.RELEASE_INPUT.replace(/^v/, '');
-          // Stable releases only: this workflow always moves the `latest` image
-          // tag and publishes a normal GitHub release, so a prerelease or
-          // build-metadata version is refused rather than promoted.
+          // This workflow publishes stable versions to the latest channel.
           const number = '(?:0|[1-9][0-9]*)';
           if (!new RegExp(`^${number}\\.${number}\\.${number}$`).test(version)) {
             throw new Error('Use a stable MAJOR.MINOR.PATCH version such as 1.0.0.');
           }
-          appendFileSync(process.env.GITHUB_OUTPUT, `tag=v${version}\nversion=${version}\nimage_tag=${version}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `tag=v${version}\nversion=${version}\n`);
           NODE
-      # A dry run also accepts an undated (Unreleased) section and a version that is already released.
-      - name: Require matching package versions, dated CHANGELOG notes, and an unused tag
+      - name: Check whether the release is new or resuming
+        id: state
+        if: ${{ !inputs.dry_run }}
         env:
-          DRY_RUN: ${{ inputs.dry_run }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: bash scripts/release-workflow.sh check
+      # A dry run also accepts an undated (Unreleased) section and a version that is already released.
+      - name: Require matching package versions and dated CHANGELOG notes
+        if: ${{ steps.state.outputs.published != 'true' }}
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
           set -euo pipefail
-          # Checked before any image is pushed: a failed or repeated release must
-          # never move an already-published version or `latest`.
           node --input-type=module <<'NODE'
           import { readFileSync } from 'node:fs';
           const version = process.env.RELEASE_VERSION;
@@ -108,22 +112,11 @@ jobs:
             throw new Error(`Empty CHANGELOG.md section for ${version}.`);
           }
           NODE
-          if [ "$DRY_RUN" = true ]; then
-            echo "Dry run: skipping the unused release and tag check."
-            exit 0
-          fi
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error::Release $RELEASE_TAG already exists; bump the version instead of republishing."
-            exit 1
-          fi
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "::error::Tag $RELEASE_TAG already exists; bump the version instead of republishing."
-            exit 1
-          fi
 
   node-checks:
     name: Node checks
     needs: validate
+    if: ${{ needs.validate.outputs.published != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -138,13 +131,13 @@ jobs:
       - run: pnpm audit --audit-level=high
 
   # Each platform builds on a native runner and pushes by digest only; the
-  # publish job below joins the digests into one multi-arch tagged image.
+  # staging job below joins the digests into one multi-arch index.
   # Building arm64 under QEMU on an x86 runner risks exec-format failures or
   # exceeding the 45-minute timeout.
   build-container:
     name: Build app container (${{ matrix.platform }})
     needs: [validate, node-checks]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run && needs.validate.outputs.published != 'true' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
@@ -229,7 +222,8 @@ jobs:
           name: container-digest-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 30
+          overwrite: true
 
   # Dry-run mirror of build-container: same runners, Dockerfile, labels, build
   # args and Trivy scan, but loaded locally with a read-only token, no GHCR login,
@@ -303,10 +297,10 @@ jobs:
           # Security release: updates vulnerable scanner dependencies.
           version: v0.76.2
 
-  publish-container:
-    name: Publish app container
+  stage-container:
+    name: Stage and attest app container
     needs: [validate, build-container]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run && needs.validate.outputs.published != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -314,13 +308,14 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
     steps:
       - name: Download image digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: container-digest-*
           path: ${{ runner.temp }}/digests
-          merge-multiple: true
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GHCR
@@ -328,60 +323,83 @@ jobs:
           GHCR_TOKEN: ${{ github.token }}
           GHCR_USER: ${{ github.actor }}
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
-      - id: publish
-        name: Create and push multi-arch tags
+      - id: index
+        name: Push multi-arch index by digest
         shell: bash
-        working-directory: ${{ runner.temp }}/digests
         env:
           IMAGE: ghcr.io/flycockpit/context
-          IMAGE_TAG: ${{ needs.validate.outputs.image_tag }}
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
           shopt -s nullglob
-
           sources=()
-          for digest in *; do
-            sources+=("$IMAGE@sha256:$digest")
+          for arch in amd64 arm64; do
+            files=("$RUNNER_TEMP/digests/container-digest-$arch"/*)
+            if [[ "${#files[@]}" -ne 1 || ! "${files[0]##*/}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::Expected one platform digest for $arch."
+              exit 1
+            fi
+            sources+=("$IMAGE@sha256:${files[0]##*/}")
           done
-          if [ "${#sources[@]}" -ne 2 ]; then
-            echo "::error::Expected 2 platform digests, found ${#sources[@]}."
-            exit 1
-          fi
 
-          docker buildx imagetools create \
-            --tag "$IMAGE:$IMAGE_TAG" \
-            --tag "$IMAGE:latest" \
-            --annotation "index:org.opencontainers.image.source=https://github.com/FlyCockpit/context" \
-            --annotation "index:org.opencontainers.image.revision=${GITHUB_SHA}" \
-            --annotation "index:org.opencontainers.image.version=${RELEASE_VERSION}" \
+          args=(
+            --annotation "index:org.opencontainers.image.source=https://github.com/FlyCockpit/context"
+            --annotation "index:org.opencontainers.image.revision=${GITHUB_SHA}"
+            --annotation "index:org.opencontainers.image.version=${RELEASE_VERSION}"
             "${sources[@]}"
-          docker buildx imagetools inspect "$IMAGE:$IMAGE_TAG"
-          INDEX_DIGEST=$(docker buildx imagetools inspect "$IMAGE:$IMAGE_TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')
-          if [[ ! "$INDEX_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Unexpected multi-arch index digest: '$INDEX_DIGEST'"
+          )
+          # Command substitution strips the CLI's trailing newline.
+          index=$(docker buildx imagetools create --dry-run "${args[@]}")
+          sum=$(printf '%s' "$index" | sha256sum)
+          digest="sha256:${sum%% *}"
+          docker buildx imagetools create --tag "$IMAGE@$digest" "${args[@]}"
+          # Buildx computes the address it pushes. Check that the planned index
+          # was stored at that address and contains the two scanned images.
+          observed=$(docker buildx imagetools inspect --raw "$IMAGE@$digest")
+          if [[ "$observed" != "$index" ]]; then
+            echo "::error::The registry returned a different index for $digest."
             exit 1
           fi
-          echo "digest=$INDEX_DIGEST" >> "$GITHUB_OUTPUT"
-      # Signed SLSA build provenance for the published multi-arch OCI index,
-      # pushed to GHCR and GitHub's attestation store (keyless via OIDC).
-      # Verify with `gh attestation verify oci://ghcr.io/flycockpit/context:<version> --repo FlyCockpit/context`.
+          jq -e --arg amd "${sources[0]##*@}" --arg arm "${sources[1]##*@}" '
+              [.manifests[] | [.platform.os, .platform.architecture, .digest]] | sort
+              | . == [["linux", "amd64", $amd], ["linux", "arm64", $arm]]' <<<"$observed"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      # Keep provenance in GitHub Attestations. Pushing it to GHCR would
+      # create a public digest-derived referrer tag before publication.
       - name: Attest multi-arch image build provenance
+        id: attest
+        continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
+        with: &provenance
           subject-name: ghcr.io/flycockpit/context
-          subject-digest: ${{ steps.publish.outputs.digest }}
-          push-to-registry: true
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: false
           create-storage-record: false
+      - name: Wait before retrying attestation
+        if: ${{ steps.attest.outcome == 'failure' }}
+        run: sleep 10
+      - name: Retry image attestation
+        if: ${{ steps.attest.outcome == 'failure' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: *provenance
 
-  github-release:
-    name: Publish GitHub release
-    needs: [validate, publish-container]
-    if: ${{ !inputs.dry_run }}
+  # A failed preparation job cannot enter publication. A full retry of an
+  # already-published version can skip image preparation and finish promotion.
+  publish-release:
+    name: Publish GitHub release and promote app container
+    needs: [validate, node-checks, stage-container]
+    if: >-
+      ${{ !cancelled() && !inputs.dry_run
+          && needs.validate.result == 'success'
+          && ((needs.node-checks.result == 'success' && needs.stage-container.result == 'success')
+              || (needs.validate.outputs.published == 'true' && needs.node-checks.result == 'skipped'
+                  && needs.stage-container.result == 'skipped')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: write
+      packages: write
+      attestations: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -390,6 +408,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Extract release notes from CHANGELOG.md
+        if: ${{ needs.validate.outputs.published != 'true' }}
         env:
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
         run: |
@@ -408,9 +427,17 @@ jobs:
           if (!notes) throw new Error(`Empty CHANGELOG.md section for ${version}.`);
           writeFileSync('release-notes.md', `${notes}\n`);
           NODE
-      - name: Create versioned GitHub release
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+      - name: Stage and publish the GitHub draft, then promote the verified digest
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
-          RELEASE_SHA: ${{ github.sha }}
-        run: gh release create "$RELEASE_TAG" --target "$RELEASE_SHA" --title "$RELEASE_TAG" --notes-file release-notes.md
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          STAGED_DIGEST: ${{ needs.stage-container.outputs.digest }}
+        run: bash scripts/release-workflow.sh publish
