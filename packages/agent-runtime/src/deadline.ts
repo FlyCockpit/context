@@ -9,7 +9,7 @@
  *
  * It cooperates with the existing abort plumbing rather than duplicating it: expiry
  * aborts the same `AbortController` the loop already threads through `chat()` and the
- * retry/failover adapter, using {@link DEADLINE_ABORT_REASON} as the abort reason so an
+ * retry adapter, using {@link DEADLINE_ABORT_REASON} as the abort reason so an
  * abort caused by the deadline stays distinguishable from a caller-requested cancel.
  */
 

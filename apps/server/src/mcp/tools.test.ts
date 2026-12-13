@@ -401,4 +401,25 @@ describe("serializeResult", () => {
     expect(result?.structuredContent).toMatchObject({ at: "2026-10-24T00:00:00.000Z" });
     expect(serializeResult({ answer: "x".repeat(300 * 1024) })).toBeNull();
   });
+
+  it("redacts credential keys before conversion and elides bytes and deep values", () => {
+    const nested = { value: "beyond the depth limit" };
+    let deep: unknown = nested;
+    for (let depth = 0; depth < 24; depth += 1) deep = [deep];
+
+    const result = serializeResult({
+      password: undefined,
+      privateKey: Uint8Array.of(1, 2),
+      bytes: Uint8Array.of(3, 4),
+      deep,
+    });
+    expect(result?.structuredContent).toMatchObject({
+      password: "[redacted]",
+      privateKey: "[redacted]",
+      bytes: "[bytes-elided]",
+    });
+    expect(result?.content[0]).toMatchObject({
+      text: expect.stringContaining("[max-depth-elided]"),
+    });
+  });
 });

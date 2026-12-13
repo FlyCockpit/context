@@ -14,7 +14,6 @@ Cockpit Context uses Prisma Migrate with reviewed, committed SQL. `packages/db/p
 | `pnpm db:check-migrations --base <ref>` | Check migrations on a disposable CHECK_DATABASE_URL. |
 | `pnpm db:release-squash <last-tag> <release-name>` | In the version-bump PR: squash every migration added since `<last-tag>` into one release folder. Writes files only. |
 | `pnpm db:check-release <last-tag>` | The release PR's checks (Guards A and B) against `<last-tag>` on a disposable CHECK_DATABASE_URL. |
-| `pnpm db:baseline` | Template tooling for a new app's first history; inert here (it refuses without the template's `template-history.json` marker). |
 | `pnpm db:test-unit` / `pnpm db:test-migrations` | Database-free runner tests / isolated real-Postgres migration checks. `db:test-migrations` starts a throwaway `postgres:18` container named `<prefix>-<hex>` (`--container-prefix <prefix>`, else `TEST_CONTAINER_PREFIX`; default `cockpit-context-test-migrations`) and removes it at the end, also on Ctrl-C; `--server-url <superuser url>` uses a disposable server you already run. Every database and role it creates has a per-run random name, so it never touches `cockpit_context` or a checkout's database. |
 
 Wrappers require this checkout's exact local database/shadow names on localhost, 127.0.0.1 or ::1 and reject connection-redirect URL parameters. Never point generation, reset or checks at shared databases. The root checkout uses `cockpit_context` after setup; worktrees get a deterministic suffix. Do not bypass a missing native child guard.

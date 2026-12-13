@@ -13,8 +13,7 @@ import { z } from "zod";
 
 import { credentialKey, type McpIdentity } from "./credentials";
 import { errorClass, mcpSanitizedLog } from "./errors";
-import { redactSecrets } from "./redaction";
-import { toJsonSafe } from "./serialization";
+import { redactString, toJsonSafe } from "./redaction";
 import { type McpToolDispatch, resolveMcpToolDispatch } from "./tool-dispatch";
 import { listDependenciesTool } from "./tools/dependencies";
 import { getProposalTool, proposeDependencyTool } from "./tools/proposals";
@@ -220,7 +219,7 @@ function validationError(error: z.ZodError): CallToolResult {
 
 /** Redact, make JSON-safe and cap. Null when over the cap. */
 export function serializeResult(output: unknown): CallToolResult | null {
-  const safe = toJsonSafe(redactSecrets(output));
+  const safe = toJsonSafe(output);
   const text = JSON.stringify(safe, null, 2) ?? "null";
   const result: CallToolResult = {
     content: [{ type: "text", text }],
@@ -234,11 +233,11 @@ export function serializeResult(output: unknown): CallToolResult | null {
 }
 
 function errorResult(error: McpToolError): CallToolResult {
-  const structured = toJsonSafe(
-    redactSecrets({ error: { code: error.code, message: error.message, ...error.details } }),
-  );
+  const structured = toJsonSafe({
+    error: { code: error.code, message: error.message, ...error.details },
+  });
   return toolError(
-    String(redactSecrets(error.message)),
+    redactString(error.message),
     structured !== null && typeof structured === "object"
       ? (structured as Record<string, unknown>)
       : {},

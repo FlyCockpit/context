@@ -492,84 +492,12 @@ function shouldRecordLedger(data: RunUpdate): boolean {
   return (data.status !== undefined && TERMINAL_STATUSES.has(data.status)) || hasUsageUpdate(data);
 }
 
-type LedgerFkMode = "all" | "owner-only" | "none";
-
-class LedgerWriteFkError extends Error {
-  readonly runId: string;
-  readonly hadCredentialLink: boolean;
-  readonly fkError: unknown;
-
-  constructor(runId: string, hadCredentialLink: boolean, fkError: unknown) {
-    super("Usage ledger foreign key violation");
-    this.runId = runId;
-    this.hadCredentialLink = hadCredentialLink;
-    this.fkError = fkError;
-  }
-}
-
-function resolveLedgerLinks(
-  row: LedgerRunRow,
-  fkMode: LedgerFkMode,
-): {
-  ownerId: string | null;
-  mcpAgentTokenId: string | null;
-  mcpGrantId: string | null;
-  hadCredentialLink: boolean;
-} {
-  const mcpAgentTokenId = row.Conversation?.mcpAgentTokenId ?? null;
-  const mcpGrantId = row.Conversation?.mcpGrantId ?? null;
-  const hadCredentialLink = mcpAgentTokenId !== null || mcpGrantId !== null;
-  if (fkMode === "none") {
-    return { ownerId: null, mcpAgentTokenId: null, mcpGrantId: null, hadCredentialLink };
-  }
-  if (fkMode === "owner-only") {
-    return { ownerId: row.ownerId, mcpAgentTokenId: null, mcpGrantId: null, hadCredentialLink };
-  }
-  return { ownerId: row.ownerId, mcpAgentTokenId, mcpGrantId, hadCredentialLink };
-}
-
-/**
- * Run a transactional run+ledger write with per-run FK-preserving retry on
- * concurrent credential or account deletion. Retrying at the `$transaction`
- * boundary avoids PostgreSQL's `25P02` aborted-transaction state, keeps
- * `ownerId` intact when only an MCP credential FK failed, and scopes the
- * fallback strictly to the failing run id so sibling runs in a batch retain
- * their valid credential attribution.
- */
-async function withLedgerFkFallback<T>(
-  work: (tx: Prisma.TransactionClient, fkModes: ReadonlyMap<string, LedgerFkMode>) => Promise<T>,
-): Promise<T> {
-  const fkModes = new Map<string, LedgerFkMode>();
-  for (;;) {
-    try {
-      return await prisma.$transaction((tx) => work(tx, fkModes));
-    } catch (error) {
-      if (!(error instanceof LedgerWriteFkError)) throw error;
-      const current = fkModes.get(error.runId) ?? "all";
-      const next: LedgerFkMode | null =
-        current === "all"
-          ? error.hadCredentialLink
-            ? "owner-only"
-            : "none"
-          : current === "owner-only"
-            ? "none"
-            : null;
-      if (next === null) throw error.fkError;
-      fkModes.set(error.runId, next);
-    }
-  }
-}
-
 /**
  * Append one immutable delta row to `usage_ledger` inside the same transaction
  * as the `agent_run` write. Never updates or deletes prior ledger rows, so UTC
  * calendar buckets never shift retroactively when a run spans midnight.
  */
-async function appendUsageLedger(
-  tx: Prisma.TransactionClient,
-  row: LedgerRunRow,
-  fkModes: ReadonlyMap<string, LedgerFkMode>,
-): Promise<void> {
+async function appendUsageLedger(tx: Prisma.TransactionClient, row: LedgerRunRow): Promise<void> {
   if (!row || typeof row.ownerId !== "string" || !row.kind) return;
   const existing = await tx.usageLedger.aggregate({
     where: { runId: row.id },
@@ -598,34 +526,26 @@ async function appendUsageLedger(
   const isTerminal = !ACTIVE.includes(row.status);
   if (!hasDelta && !(isTerminal && priorCount === 0)) return;
 
-  const links = resolveLedgerLinks(row, fkModes.get(row.id) ?? "all");
   const recordedAt = row.finishedAt ?? row.updatedAt ?? new Date();
-  try {
-    await tx.usageLedger.create({
-      data: {
-        runId: row.id,
-        entrySeq: priorMaxSeq + 1,
-        runDelta: priorCount === 0 ? 1 : 0,
-        recordedAt,
-        ownerId: links.ownerId,
-        mcpAgentTokenId: links.mcpAgentTokenId,
-        mcpGrantId: links.mcpGrantId,
-        origin: row.Conversation?.origin ?? null,
-        kind: row.kind,
-        inputTokens: deltaInput,
-        outputTokens: deltaOutput,
-        cachedInputTokens: deltaCached,
-        costUsdMicros: deltaCost,
-        unpricedCalls: deltaUnpriced,
-      },
-      select: { id: true },
-    });
-  } catch (error) {
-    if (isForeignKeyViolation(error)) {
-      throw new LedgerWriteFkError(row.id, links.hadCredentialLink, error);
-    }
-    throw error;
-  }
+  await tx.usageLedger.create({
+    data: {
+      runId: row.id,
+      entrySeq: priorMaxSeq + 1,
+      runDelta: priorCount === 0 ? 1 : 0,
+      recordedAt,
+      ownerId: row.ownerId,
+      mcpAgentTokenId: row.Conversation?.mcpAgentTokenId ?? null,
+      mcpGrantId: row.Conversation?.mcpGrantId ?? null,
+      origin: row.Conversation?.origin ?? null,
+      kind: row.kind,
+      inputTokens: deltaInput,
+      outputTokens: deltaOutput,
+      cachedInputTokens: deltaCached,
+      costUsdMicros: deltaCost,
+      unpricedCalls: deltaUnpriced,
+    },
+    select: { id: true },
+  });
 }
 
 export const prismaRunStore: RunStore = {
@@ -743,13 +663,13 @@ export const prismaRunStore: RunStore = {
       });
       return;
     }
-    await withLedgerFkFallback(async (tx, fkModes) => {
+    await prisma.$transaction(async (tx) => {
       const updated = await tx.agentRun.update({
         where: { id: runId },
         data: runUpdateData(data),
         select: ledgerRunSelect,
       });
-      if (updated) await appendUsageLedger(tx, updated, fkModes);
+      if (updated) await appendUsageLedger(tx, updated);
     });
   },
 
@@ -761,19 +681,19 @@ export const prismaRunStore: RunStore = {
       });
       return count > 0;
     }
-    return withLedgerFkFallback(async (tx, fkModes) => {
+    return prisma.$transaction(async (tx) => {
       const updated = await tx.agentRun.updateManyAndReturn({
         where: { id: runId, status: { in: ACTIVE } },
         data: runUpdateData(data),
         select: ledgerRunSelect,
       });
-      for (const row of updated) await appendUsageLedger(tx, row, fkModes);
+      for (const row of updated) await appendUsageLedger(tx, row);
       return updated.length > 0;
     });
   },
 
   async closeActiveHelpers(parentRunId, data, excludeIds = []) {
-    return withLedgerFkFallback(async (tx, fkModes) => {
+    return prisma.$transaction(async (tx) => {
       const closed = await tx.agentRun.updateManyAndReturn({
         where: {
           parentRunId,
@@ -789,7 +709,7 @@ export const prismaRunStore: RunStore = {
         },
         select: ledgerRunSelect,
       });
-      for (const row of closed) await appendUsageLedger(tx, row, fkModes);
+      for (const row of closed) await appendUsageLedger(tx, row);
       return closed.map((run) => run.id);
     });
   },
@@ -969,7 +889,7 @@ export const prismaRunStore: RunStore = {
       if (batch.length === 0) break;
       const ids = batch.map((row) => row.id);
       const orphan = { id: { in: ids }, status: { in: ACTIVE } };
-      const closedCount = await withLedgerFkFallback(async (tx, fkModes) => {
+      const closedCount = await prisma.$transaction(async (tx) => {
         // Sequential: the summary reset must see the SUMMARY runs still active.
         await tx.checkout.updateMany({
           where: { summaryStatus: "PENDING", AgentRuns: { some: { kind: "SUMMARY", ...orphan } } },
@@ -986,7 +906,7 @@ export const prismaRunStore: RunStore = {
           },
           select: ledgerRunSelect,
         });
-        for (const row of closed) await appendUsageLedger(tx, row, fkModes);
+        for (const row of closed) await appendUsageLedger(tx, row);
         return closed.length;
       });
       total += closedCount;
@@ -1013,7 +933,7 @@ export const prismaRunStore: RunStore = {
     if (stale.length === 0) return [];
     const ids = stale.map((row) => row.id);
     const orphan = { id: { in: ids }, status: { in: ACTIVE } };
-    const closedIds = await withLedgerFkFallback(async (tx, fkModes) => {
+    const closedIds = await prisma.$transaction(async (tx) => {
       await tx.checkout.updateMany({
         where: { summaryStatus: "PENDING", AgentRuns: { some: { kind: "SUMMARY", ...orphan } } },
         data: { summaryStatus: "NONE" },
@@ -1029,7 +949,7 @@ export const prismaRunStore: RunStore = {
         },
         select: ledgerRunSelect,
       });
-      for (const row of closed) await appendUsageLedger(tx, row, fkModes);
+      for (const row of closed) await appendUsageLedger(tx, row);
       return new Set(closed.map((row) => row.id));
     });
     if (closedIds.size === 0) return [];

@@ -5,8 +5,8 @@
  * leaving them to hunt for an error below the fold.
  * See patterns/forms.md § Errors next to the field
  *
- * "Invalid" is `aria-invalid="true"`, which `TextField`, `SelectField`,
- * `RangeField` and `KeyValueEditor` set from the field's errors. React commits
+ * "Invalid" is `aria-invalid="true"`, which `TextField` and `SelectField`
+ * set from the field's errors. React commits
  * those attributes after the submit handler returns, so the lookup waits one
  * frame. A field inside a closed `AdvancedSection` (a `<details>`) gets its
  * section opened first: a closed section's content cannot take focus.

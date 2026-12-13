@@ -23,8 +23,7 @@ import {
 import { isTruncatedFinish, normalizeFinishReason } from "./finish-reason";
 import { LoopGuard } from "./loop-guard";
 import { createUsageTap, type RawUsage } from "./raw-usage";
-import { MAX_FAILOVER_CANDIDATES } from "./retry";
-import { createRetryFailoverAdapter } from "./retry-adapter";
+import { createRetryAdapter } from "./retry-adapter";
 import { executeToolWithAbort } from "./tool-execution";
 import { buildRetrieveToolResultTool, serializeToolResultWithStore } from "./tools";
 import type { AgentLoopOptions, AgentMessage, AgentMessagePart, AgentUsage } from "./types";
@@ -43,8 +42,6 @@ export interface TanstackLoopResult {
   finishReason?: string;
   /** The wall-clock deadline elapsed. */
   timedOut?: boolean;
-  vetoed?: boolean;
-  vetoReason?: string;
 }
 
 const toUIMessage = (message: AgentMessage): UIMessage => ({
@@ -246,30 +243,20 @@ export const executeTanstackLoop = async (
   // TanStack AI 1.0 requires a thread id on every chat() call. One loop is one thread:
   // nothing here resumes or persists through TanStack, so it only labels the run's events.
   const threadId = randomUUID();
-  const modelCandidates = [options.model, ...(options.fallbackModels ?? [])].slice(
-    0,
-    MAX_FAILOVER_CANDIDATES,
-  );
-  // Explicit output ceiling — never rely on the provider default (see
-  // DEFAULT_MAX_OUTPUT_TOKENS: a low default truncates long tool calls). Each adapter
-  // carries it in its own modelOptions field, fallbacks included.
+  // Explicit output ceiling (see DEFAULT_MAX_OUTPUT_TOKENS).
   const maxOutputTokens = resolveMaxOutputTokens(options.maxOutputTokens);
+  const { adapter: modelAdapter, modelOptions } = createModelAdapter(
+    options.model,
+    cacheOpts,
+    maxOutputTokens,
+  );
+  const model = options.model.model;
   /** Set for the dispatch in flight: takes the usage a failed attempt reported. */
-  let recordFailedAttempt: ((attemptUsage: ProviderTokenUsage, model: string) => void) | undefined;
-  const { adapter, modelOptions, getServingModelId } = createRetryFailoverAdapter({
-    candidates: modelCandidates.map((model) => {
-      const bundle = createModelAdapter(model, cacheOpts, maxOutputTokens);
-      return {
-        ...bundle,
-        modelId: model.model,
-        ...(model.stallTimeoutMs !== undefined ? { stallTimeoutMs: model.stallTimeoutMs } : {}),
-      };
-    }),
+  let recordFailedAttempt: ((attemptUsage: ProviderTokenUsage) => void) | undefined;
+  const adapter = createRetryAdapter(modelAdapter, {
+    stallTimeoutMs: options.model.stallTimeoutMs,
     abortSignal: abortController.signal,
-    onFailover: (serving, primary) => {
-      console.warn(`[agent-runtime] model failover: primary=${primary} serving=${serving}`);
-    },
-    onAttemptUsage: (attemptUsage, model) => recordFailedAttempt?.(attemptUsage, model),
+    onAttemptUsage: (attemptUsage) => recordFailedAttempt?.(attemptUsage),
   });
 
   // Wall-clock backstop. Expiry aborts the same controller the dispatch already uses,
@@ -282,8 +269,7 @@ export const executeTanstackLoop = async (
     // mid-conversation, with no record of the prompt the node was actually given.
     await announceTurns(currentMessages);
 
-    // Harness-driven iterations so we own the message array between dispatches
-    // (onBeforeDispatch + prune seam). Each chat() call runs a single model turn.
+    // Each chat() call runs one model turn so the loop can steer and prune between dispatches.
     for (let iteration = 0; iteration < iterationCap; iteration += 1) {
       if (deadline.expired()) {
         timedOut = true;
@@ -303,7 +289,6 @@ export const executeTanstackLoop = async (
         await announceTurns(currentMessages);
       }
 
-      // Built-in prune pass (first registered use of the pre-dispatch seam).
       if (options.prune?.enabled !== false && options.resultStore) {
         const pruneStats = await pruneAgentMessages(currentMessages, options.resultStore, {
           enabled: options.prune?.enabled,
@@ -314,22 +299,6 @@ export const executeTanstackLoop = async (
         if (pruneStats.ran) {
           await options.onPruneStats?.(pruneStats);
         }
-      }
-
-      const hookResult = await options.onBeforeDispatch?.({
-        messages: currentMessages,
-        iteration,
-        lastDispatchAt,
-      });
-      if (hookResult && typeof hookResult === "object" && "veto" in hookResult) {
-        await callbackQueue;
-        return {
-          messages: currentMessages,
-          usage,
-          hitIterationLimit: false,
-          vetoed: true,
-          vetoReason: hookResult.veto.reason,
-        };
       }
 
       lastDispatchAt = Date.now();
@@ -367,14 +336,12 @@ export const executeTanstackLoop = async (
        */
       const failedAttempts: {
         usage: ProviderTokenUsage;
-        model: string;
         wire?: RawUsage;
         generationId?: string;
       }[] = [];
-      recordFailedAttempt = (attemptUsage, model) => {
+      recordFailedAttempt = (attemptUsage) => {
         failedAttempts.push({
           usage: attemptUsage,
-          model,
           wire: usageTap.latest(),
           // Reported as the attempt fails, before any retry fetches again.
           generationId: usageTap.takeLatestGenerationId(),
@@ -387,7 +354,6 @@ export const executeTanstackLoop = async (
        */
       const countUsage = async (
         tokenUsage: ProviderTokenUsage,
-        model: string,
         wire: RawUsage | undefined,
         generationId: string | undefined,
       ) => {
@@ -448,17 +414,17 @@ export const executeTanstackLoop = async (
         dispatchSettled = true;
         recordFailedAttempt = undefined;
         for (const failed of failedAttempts.splice(0)) {
-          await countUsage(failed.usage, failed.model, failed.wire, failed.generationId);
+          await countUsage(failed.usage, failed.wire, failed.generationId);
         }
         const unreported = usageTap.answered() + usageTap.abandoned() - attemptsWithUsage;
         if (unreported <= 0) return;
         usage.unpricedCalls = (usage.unpricedCalls ?? 0) + unreported;
-        if (usage.model === undefined) usage.model = getServingModelId();
+        if (usage.model === undefined) usage.model = model;
         const unreportedUsage: AgentUsage = {
           inputTokens: 0,
           outputTokens: 0,
           unpricedCalls: unreported,
-          model: getServingModelId(),
+          model,
         };
         // Every counted attempt took its own id, so what is left belongs to the
         // attempts that never reported.
@@ -486,7 +452,7 @@ export const executeTanstackLoop = async (
           if (chunk.type === "RUN_ERROR") {
             const error = errorFromRunErrorChunk(chunk);
             const failedUsage = errorUsage(error);
-            if (failedUsage) recordFailedAttempt?.(failedUsage, getServingModelId());
+            if (failedUsage) recordFailedAttempt?.(failedUsage);
             throw error;
           }
           await options.onChunk?.(chunk);
@@ -505,12 +471,7 @@ export const executeTanstackLoop = async (
               ? fromSpecTokenUsage(chunk.usage, chunk.metadata?.tanstack?.usage)
               : chunk.usage;
             if (tokenUsage) {
-              await countUsage(
-                tokenUsage,
-                getServingModelId(),
-                usageTap.latest(),
-                usageTap.takeLatestGenerationId(),
-              );
+              await countUsage(tokenUsage, usageTap.latest(), usageTap.takeLatestGenerationId());
             }
           }
           yield chunk;
@@ -530,10 +491,8 @@ export const executeTanstackLoop = async (
 
       currentMessages = fromUIMessages(processor.getMessages());
 
-      // Only now — the dispatch completed. The retry/failover adapter buffers a whole
-      // attempt before yielding, so a mid-stream failure never reaches here and partial
-      // assistant text is never announced as a turn. A truncated-but-finished turn IS
-      // announced (it is real output, and the stop reason says it was cut off).
+      // Announce completed turns, including truncated ones. A mid-stream error
+      // propagates before this point and leaves the partial text out of turn history.
       await announceTurns(currentMessages);
 
       // A truncated turn is never a reason to dispatch again: whatever the model was

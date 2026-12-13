@@ -5,13 +5,11 @@ import type { AgentLoopOptions, AgentLoopResult, AgentStopReason } from "./types
 
 const emptyResult = (
   options: AgentLoopOptions,
-  stopReason: Extract<AgentStopReason, "aborted" | "vetoed" | "timeout">,
-  vetoReason?: string,
+  stopReason: Extract<AgentStopReason, "aborted" | "timeout">,
 ): AgentLoopResult => ({
   messages: options.messages,
   usage: { inputTokens: 0, outputTokens: 0 },
   stopReason,
-  ...(vetoReason !== undefined ? { vetoReason } : {}),
 });
 
 const getStatus = (error: unknown): number | undefined => {
@@ -40,14 +38,6 @@ export const runAgentLoop = async (options: AgentLoopOptions): Promise<AgentLoop
 
   try {
     const result = await executeTanstackLoop(options, abortController);
-    if (result.vetoed) {
-      return {
-        messages: result.messages,
-        usage: result.usage,
-        stopReason: "vetoed",
-        vetoReason: result.vetoReason,
-      };
-    }
     // Precedence: a wall-clock stop and a truncated final turn are both more
     // actionable than "ran out of iterations", and none of the three is a success.
     const stopReason: AgentStopReason = result.timedOut

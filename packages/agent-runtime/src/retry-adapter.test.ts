@@ -2,7 +2,7 @@ import type { AnyTextAdapter, StreamChunk } from "@tanstack/ai";
 import { describe, expect, it, vi } from "vitest";
 
 import { AgentRuntimeError } from "./errors";
-import { createRetryFailoverAdapter, ModelStallError } from "./retry-adapter";
+import { createRetryAdapter, ModelStallError } from "./retry-adapter";
 
 const finished = (usage?: { promptTokens: number; completionTokens: number }): StreamChunk =>
   ({
@@ -55,7 +55,7 @@ const drain = async (adapter: AnyTextAdapter) => {
   return chunks;
 };
 
-describe("createRetryFailoverAdapter", () => {
+describe("createRetryAdapter", () => {
   it("retries a transient 503 twice then succeeds; only one successful stream is yielded", async () => {
     let calls = 0;
     const primary = makeAdapter("primary", () => {
@@ -67,9 +67,8 @@ describe("createRetryFailoverAdapter", () => {
     });
 
     const sleeps: number[] = [];
-    const { adapter, getServingModelId } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary, modelId: "primary" }],
-      maxAttemptsPerModel: 3,
+    const adapter = createRetryAdapter(primary, {
+      maxAttempts: 3,
       sleep: async (ms) => {
         sleeps.push(ms);
       },
@@ -79,7 +78,6 @@ describe("createRetryFailoverAdapter", () => {
     const chunks = await drain(adapter);
     expect(calls).toBe(3);
     expect(chunks).toHaveLength(1);
-    expect(getServingModelId()).toBe("primary");
     expect(sleeps).toHaveLength(2);
   });
 
@@ -90,43 +88,12 @@ describe("createRetryFailoverAdapter", () => {
       return failStream(Object.assign(new Error("unauthorized"), { status: 401 }));
     });
     const sleep = vi.fn();
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary, modelId: "primary" }],
+    const adapter = createRetryAdapter(primary, {
       sleep,
     });
     await expect(drain(adapter)).rejects.toMatchObject({ status: 401 });
     expect(calls).toBe(1);
     expect(sleep).not.toHaveBeenCalled();
-  });
-
-  it("fails over to a backup model after primary exhausts retries", async () => {
-    let primaryCalls = 0;
-    let fallbackCalls = 0;
-    const primary = makeAdapter("primary-model", () => {
-      primaryCalls += 1;
-      return failStream(Object.assign(new Error("503"), { status: 503 }));
-    });
-    const fallback = makeAdapter("fallback-model", () => {
-      fallbackCalls += 1;
-      return okStream({ promptTokens: 5, completionTokens: 2 });
-    });
-    const onFailover = vi.fn();
-    const { adapter, getServingModelId } = createRetryFailoverAdapter({
-      candidates: [
-        { adapter: primary, modelId: "primary-model" },
-        { adapter: fallback, modelId: "fallback-model" },
-      ],
-      maxAttemptsPerModel: 2,
-      sleep: async () => undefined,
-      random: () => 0,
-      onFailover,
-    });
-
-    await drain(adapter);
-    expect(primaryCalls).toBe(2);
-    expect(fallbackCalls).toBe(1);
-    expect(getServingModelId()).toBe("fallback-model");
-    expect(onFailover).toHaveBeenCalledWith("fallback-model", "primary-model");
   });
 
   it("honors Retry-After for the backoff delay", async () => {
@@ -144,9 +111,8 @@ describe("createRetryFailoverAdapter", () => {
       return okStream();
     });
     const sleeps: number[] = [];
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary, modelId: "primary" }],
-      maxAttemptsPerModel: 2,
+    const adapter = createRetryAdapter(primary, {
+      maxAttempts: 2,
       sleep: async (ms) => {
         sleeps.push(ms);
       },
@@ -163,9 +129,8 @@ describe("createRetryFailoverAdapter", () => {
       calls += 1;
       return failStream(Object.assign(new Error("503"), { status: 503 }));
     });
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary, modelId: "primary" }],
-      maxAttemptsPerModel: 3,
+    const adapter = createRetryAdapter(primary, {
+      maxAttempts: 3,
       abortSignal: controller.signal,
       sleep: async (_ms, signal) => {
         controller.abort();
@@ -179,19 +144,12 @@ describe("createRetryFailoverAdapter", () => {
     expect(calls).toBe(1);
   });
 
-  it("throws a retryable AgentRuntimeError naming attempt/model counts when all fail", async () => {
+  it("throws a retryable AgentRuntimeError when all attempts fail", async () => {
     const primary = makeAdapter("p", () =>
       failStream(Object.assign(new Error("down"), { status: 503 })),
     );
-    const fallback = makeAdapter("f", () =>
-      failStream(Object.assign(new Error("down"), { status: 503 })),
-    );
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [
-        { adapter: primary, modelId: "p" },
-        { adapter: fallback, modelId: "f" },
-      ],
-      maxAttemptsPerModel: 2,
+    const adapter = createRetryAdapter(primary, {
+      maxAttempts: 2,
       sleep: async () => undefined,
       random: () => 0,
     });
@@ -202,8 +160,7 @@ describe("createRetryFailoverAdapter", () => {
       expect(error).toBeInstanceOf(AgentRuntimeError);
       const runtime = error as AgentRuntimeError;
       expect(runtime.retryable).toBe(true);
-      expect(runtime.message).toMatch(/4 attempt\(s\)/);
-      expect(runtime.message).toMatch(/2 model\(s\)/);
+      expect(runtime.message).toMatch(/2 attempt\(s\)/);
     }
   });
 
@@ -224,9 +181,8 @@ describe("createRetryFailoverAdapter", () => {
       }
       return okStream();
     });
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary, modelId: "primary" }],
-      maxAttemptsPerModel: 2,
+    const adapter = createRetryAdapter(primary, {
+      maxAttempts: 2,
       sleep: async () => undefined,
       random: () => 0,
     });
@@ -257,9 +213,7 @@ describe("createRetryFailoverAdapter", () => {
         yield { type: "TEXT_MESSAGE_CONTENT", delta: "two" } as StreamChunk;
       })(),
     );
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary, modelId: "primary" }],
-    });
+    const adapter = createRetryAdapter(primary, {});
 
     const consumer = (async () => {
       for await (const chunk of adapter.chatStream({} as never)) {
@@ -271,34 +225,6 @@ describe("createRetryFailoverAdapter", () => {
     expect(seen).toHaveLength(2);
     expect(seen[0]).toContain("one");
   });
-
-  // Failover is announced on the first chunk, not after the stream ends: a
-  // consumer must never render text attributed to the wrong model, and once a
-  // chunk is out there is no later point to correct it from.
-  it("reports the serving model before handing on its first chunk", async () => {
-    const failing = makeAdapter("failing", () => {
-      throw Object.assign(new Error("down"), { status: 503 });
-    });
-    const backup = makeAdapter("backup", () => okStream());
-    const failovers: string[] = [];
-    const { adapter, getServingModelId } = createRetryFailoverAdapter({
-      candidates: [
-        { adapter: failing, modelId: "primary" },
-        { adapter: backup, modelId: "backup" },
-      ],
-      maxAttemptsPerModel: 1,
-      sleep: async () => undefined,
-      random: () => 0,
-      onFailover: (serving) => failovers.push(serving),
-    });
-
-    for await (const _chunk of adapter.chatStream({} as never)) {
-      // The very first chunk: the failover must already be known.
-      expect(getServingModelId()).toBe("backup");
-      expect(failovers).toEqual(["backup"]);
-      break;
-    }
-  });
 });
 
 // The TanStack adapters report a failed provider call as RUN_STARTED, then RUN_ERROR,
@@ -308,14 +234,14 @@ async function* runErrorStream(code: unknown, message = "boom"): AsyncIterable<S
   yield { type: "RUN_ERROR", message, rawEvent: { code, message } } as unknown as StreamChunk;
 }
 
-describe("createRetryFailoverAdapter — truncation reported as RUN_ERROR", () => {
+describe("createRetryAdapter — truncation reported as RUN_ERROR", () => {
   const usage = { promptTokens: 25, completionTokens: 40, cost: 0.0000225 };
   const cases: Array<[string, Record<string, unknown>]> = [
     ["messages (max_tokens)", { code: "max_tokens", message: "The response was cut off" }],
     ["responses (incomplete)", { code: "incomplete", message: "max_output_tokens" }],
   ];
   for (const [label, error] of cases) {
-    it(`finishes a ${label} turn as truncated, without retrying or failing over`, async () => {
+    it(`finishes a ${label} turn as truncated, without retrying`, async () => {
       let calls = 0;
       const primary = makeAdapter("primary", () => {
         calls += 1;
@@ -324,17 +250,11 @@ describe("createRetryFailoverAdapter — truncation reported as RUN_ERROR", () =
           yield { type: "RUN_ERROR", ...error, error, usage } as unknown as StreamChunk;
         })();
       });
-      const backup = makeAdapter("backup", () => okStream());
-      const { adapter, getServingModelId } = createRetryFailoverAdapter({
-        candidates: [
-          { adapter: primary, modelId: "primary" },
-          { adapter: backup, modelId: "backup" },
-        ],
+      const adapter = createRetryAdapter(primary, {
         sleep: async () => {},
       });
       const chunks = await drain(adapter);
       expect(calls).toBe(1);
-      expect(getServingModelId()).toBe("primary");
       expect(chunks).toEqual([
         { type: "RUN_STARTED", runId: "r", threadId: "t" },
         expect.objectContaining({
@@ -360,23 +280,21 @@ describe("createRetryFailoverAdapter — truncation reported as RUN_ERROR", () =
         } as unknown as StreamChunk;
       })(),
     );
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary, modelId: "primary" }],
+    const adapter = createRetryAdapter(primary, {
       sleep: async () => {},
     });
     await expect(drain(adapter)).rejects.toThrow("content_filter");
   });
 });
 
-describe("createRetryFailoverAdapter — RUN_ERROR chunks", () => {
+describe("createRetryAdapter — RUN_ERROR chunks", () => {
   it("retries a transient RUN_ERROR; RUN_STARTED does not commit the attempt", async () => {
     let calls = 0;
     const primary = makeAdapter("primary", () => {
       calls += 1;
       return calls === 1 ? runErrorStream(503) : okStream();
     });
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary, modelId: "primary" }],
+    const adapter = createRetryAdapter(primary, {
       sleep: async () => {},
     });
     const chunks = await drain(adapter);
@@ -386,7 +304,7 @@ describe("createRetryFailoverAdapter — RUN_ERROR chunks", () => {
   });
 
   it("reports the usage of a failed attempt, both a retried one and a final one", async () => {
-    const reported: Array<[unknown, string]> = [];
+    const reported: unknown[] = [];
     let calls = 0;
     const primary = makeAdapter("primary", async function* () {
       calls += 1;
@@ -398,16 +316,15 @@ describe("createRetryFailoverAdapter — RUN_ERROR chunks", () => {
         usage: { promptTokens: calls, completionTokens: 1, totalTokens: calls + 1 },
       } as unknown as StreamChunk;
     });
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary, modelId: "primary" }],
+    const adapter = createRetryAdapter(primary, {
       sleep: async () => {},
-      onAttemptUsage: (usage, modelId) => reported.push([usage, modelId]),
+      onAttemptUsage: (usage) => reported.push(usage),
     });
     await expect(drain(adapter)).rejects.toMatchObject({ status: 400 });
     expect(calls).toBe(2);
     expect(reported).toEqual([
-      [expect.objectContaining({ promptTokens: 1 }), "primary"],
-      [expect.objectContaining({ promptTokens: 2 }), "primary"],
+      expect.objectContaining({ promptTokens: 1 }),
+      expect.objectContaining({ promptTokens: 2 }),
     ]);
   });
 
@@ -424,8 +341,7 @@ describe("createRetryFailoverAdapter — RUN_ERROR chunks", () => {
         usage: { promptTokens: 900, completionTokens: 0, totalTokens: 900 },
       } as unknown as StreamChunk;
     });
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary, modelId: "primary" }],
+    const adapter = createRetryAdapter(primary, {
       abortSignal: stop.signal,
       onAttemptUsage: (usage) => reported.push(usage),
     });
@@ -436,8 +352,7 @@ describe("createRetryFailoverAdapter — RUN_ERROR chunks", () => {
   it("reports no usage for a failed attempt that carried none", async () => {
     const onAttemptUsage = vi.fn();
     const primary = makeAdapter("primary", () => runErrorStream(400));
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary, modelId: "primary" }],
+    const adapter = createRetryAdapter(primary, {
       onAttemptUsage,
     });
     await expect(drain(adapter)).rejects.toThrow();
@@ -450,8 +365,7 @@ describe("createRetryFailoverAdapter — RUN_ERROR chunks", () => {
       calls += 1;
       return runErrorStream(400, "not a valid model ID");
     });
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary, modelId: "primary" }],
+    const adapter = createRetryAdapter(primary, {
       sleep: async () => {},
     });
     await expect(drain(adapter)).rejects.toMatchObject({
@@ -467,47 +381,15 @@ describe("createRetryFailoverAdapter — RUN_ERROR chunks", () => {
       yield { type: "RUN_STARTED" } as unknown as StreamChunk;
       yield finished();
     });
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary, modelId: "primary" }],
-    });
+    const adapter = createRetryAdapter(primary, {});
     expect((await drain(adapter)).map((chunk) => chunk.type)).toEqual([
       "RUN_STARTED",
       "RUN_FINISHED",
     ]);
   });
-
-  it("gives a fallback its own modelOptions instead of the primary's", async () => {
-    const seen: unknown[] = [];
-    const primary = makeAdapter("primary", () => runErrorStream(503));
-    const fallback = {
-      ...makeAdapter("fallback", () => okStream()),
-      chatStream: async function* (options: { modelOptions?: unknown }) {
-        seen.push(options.modelOptions);
-        yield finished();
-      },
-    } as unknown as AnyTextAdapter;
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [
-        {
-          adapter: primary,
-          modelId: "primary",
-          modelOptions: { cacheControl: { type: "ephemeral" } },
-        },
-        { adapter: fallback, modelId: "fallback" },
-      ],
-      maxAttemptsPerModel: 1,
-      sleep: async () => {},
-    });
-    for await (const _chunk of adapter.chatStream({
-      modelOptions: { cacheControl: { type: "ephemeral" } },
-    } as never)) {
-      // drain
-    }
-    expect(seen).toEqual([undefined]);
-  });
 });
 
-describe("createRetryFailoverAdapter — stall timeout", () => {
+describe("createRetryAdapter — stall timeout", () => {
   /** An adapter whose first call hangs before answering and later calls answer at once. */
   const hangsOnce = () => {
     const signals: AbortSignal[] = [];
@@ -530,9 +412,9 @@ describe("createRetryFailoverAdapter — stall timeout", () => {
 
   it("retries an attempt that sends nothing in time, and aborts the stalled one", async () => {
     const primary = hangsOnce();
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary.adapter, modelId: "primary", stallTimeoutMs: 20 }],
-      maxAttemptsPerModel: 2,
+    const adapter = createRetryAdapter(primary.adapter, {
+      stallTimeoutMs: 20,
+      maxAttempts: 2,
       sleep: async () => {},
     });
 
@@ -542,31 +424,6 @@ describe("createRetryFailoverAdapter — stall timeout", () => {
     expect(chunks.map((c) => c.type)).toEqual(["RUN_STARTED", "RUN_FINISHED"]);
     expect(primary.signals[0]?.aborted).toBe(true);
     expect(primary.signals[1]?.aborted).toBe(false);
-  });
-
-  it("fails over to the next model when every attempt on the primary stalls", async () => {
-    const stalled = {
-      kind: "text",
-      name: "test",
-      model: "primary",
-      chatStream: async function* () {
-        await new Promise(() => {});
-        yield finished();
-      },
-    } as unknown as AnyTextAdapter;
-    const backup = makeAdapter("backup", () => okStream());
-    const { adapter, getServingModelId } = createRetryFailoverAdapter({
-      candidates: [
-        { adapter: stalled, modelId: "primary", stallTimeoutMs: 20 },
-        { adapter: backup, modelId: "backup", stallTimeoutMs: 20 },
-      ],
-      maxAttemptsPerModel: 1,
-      sleep: async () => {},
-    });
-
-    await drain(adapter);
-
-    expect(getServingModelId()).toBe("backup");
   });
 
   it("fails the dispatch when the model goes silent mid-answer, without retrying", async () => {
@@ -581,9 +438,9 @@ describe("createRetryFailoverAdapter — stall timeout", () => {
         await new Promise(() => {});
       },
     } as unknown as AnyTextAdapter;
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: midStall, modelId: "primary", stallTimeoutMs: 20 }],
-      maxAttemptsPerModel: 3,
+    const adapter = createRetryAdapter(midStall, {
+      stallTimeoutMs: 20,
+      maxAttempts: 3,
       sleep: async () => {},
     });
 
@@ -594,8 +451,8 @@ describe("createRetryFailoverAdapter — stall timeout", () => {
   it("keeps the run's own abort signal in force on each attempt", async () => {
     const primary = hangsOnce();
     const run = new AbortController();
-    const { adapter } = createRetryFailoverAdapter({
-      candidates: [{ adapter: primary.adapter, modelId: "primary", stallTimeoutMs: 60_000 }],
+    const adapter = createRetryAdapter(primary.adapter, {
+      stallTimeoutMs: 60_000,
     });
 
     const iterator = adapter

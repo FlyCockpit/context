@@ -142,21 +142,8 @@ export interface ResultStore {
   get(id: string, offset: number, limit: number): Promise<ResultSlice | null>;
 }
 
-/**
- * What `onBeforeDispatch` may return. `undefined` means "carry on"; `{ veto }`
- * stops the loop cleanly. Not exported: consumers satisfy it structurally, and
- * an exported-but-unreferenced type is what `pnpm knip` flags.
- */
-type BeforeDispatchResult = { veto: { reason: string } } | undefined;
-
 export interface AgentLoopOptions {
   model: AgentModel;
-  /**
-   * Ordered backup models tried after the primary exhausts per-model retries on a
-   * transient failure. Cap is primary + 3 (see MAX_FAILOVER_CANDIDATES). Same
-   * provider/adapter path as the primary — not cross-provider.
-   */
-  fallbackModels?: AgentModel[];
   systemPrompt: string;
   messages: AgentMessage[];
   tools: AgentTool[];
@@ -208,20 +195,6 @@ export interface AgentLoopOptions {
    * tool. Default 2 (the third back-to-back identical call is blocked).
    */
   loopGuardThreshold?: number;
-  /**
-   * Invoked immediately before every model dispatch (including the first and
-   * retry/failover re-dispatches). May mutate tool-result body text in place
-   * (pairing invariant). Returning `{ veto }` stops the loop cleanly.
-   *
-   * A hook that has nothing to say must return `undefined` explicitly rather
-   * than falling off the end — the return type is deliberately not `void`, so
-   * that `{ veto }` can share the union without it.
-   */
-  onBeforeDispatch?: (ctx: {
-    messages: AgentMessage[];
-    iteration: number;
-    lastDispatchAt: number | null;
-  }) => BeforeDispatchResult | Promise<BeforeDispatchResult>;
   /** Context prune configuration (cache-cold / token-threshold offload). */
   prune?: {
     enabled?: boolean;
@@ -270,8 +243,7 @@ export interface AgentLoopOptions {
    * once no matter how often the array is rebuilt.
    *
    * DELIVERY: fired only after a dispatch has completed successfully, so a mid-stream
-   * failure that the retry/failover adapter swallows never leaks partial assistant
-   * text through this hook. Awaited in order — a slow hook backpressures the loop
+   * failure leaves partial assistant text out of turn history. Awaited in order — a slow hook backpressures the loop
    * rather than reordering turns.
    *
    * FAILURE: a throwing or rejecting hook is caught and logged, never propagated.
@@ -297,22 +269,18 @@ export interface AgentLoopOptions {
  *   it was describing may have been silently dropped. Never treat as success.
  * - `timeout` — the wall-clock deadline elapsed. Incomplete.
  * - `aborted` — the caller's `abortSignal` fired (run cancelled).
- * - `vetoed` — `onBeforeDispatch` stopped the loop (budget, run no longer active).
  */
 export type AgentStopReason =
   | "completed"
   | "max-iterations"
   | "output-truncated"
   | "timeout"
-  | "aborted"
-  | "vetoed";
+  | "aborted";
 
 export interface AgentLoopResult {
   messages: AgentMessage[];
   usage: AgentUsage;
   stopReason: AgentStopReason;
-  /** Present when stopReason is "vetoed". */
-  vetoReason?: string;
   /**
    * Raw provider finish reason for the final turn, when one was reported. Present for
    * diagnostics on any completed dispatch; most useful alongside `"output-truncated"`,

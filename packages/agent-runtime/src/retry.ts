@@ -1,9 +1,7 @@
-/** Defaults for model-dispatch retry (per candidate model). */
-export const DEFAULT_MAX_ATTEMPTS_PER_MODEL = 3;
+/** Defaults for model-dispatch retry. */
+export const DEFAULT_MAX_ATTEMPTS = 3;
 export const DEFAULT_MAX_WAIT_MS = 15_000;
 const DEFAULT_BASE_DELAY_MS = 500;
-/** Primary + up to 3 fallbacks. */
-export const MAX_FAILOVER_CANDIDATES = 4;
 
 const getStatus = (error: unknown): number | undefined => {
   if (typeof error !== "object" || error === null) return undefined;

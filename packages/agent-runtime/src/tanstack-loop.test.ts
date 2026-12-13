@@ -298,52 +298,14 @@ describe("executeTanstackLoop cache wiring", () => {
       model: "gpt-4o",
     });
   });
-
-  it("invokes onBeforeDispatch once per model dispatch including the first", async () => {
-    scriptedChunks = [
-      {
-        type: "RUN_FINISHED",
-        finishReason: "stop",
-        usage: { promptTokens: 1, completionTokens: 1 },
-      },
-    ];
-    const onBeforeDispatch = vi.fn().mockResolvedValue(undefined);
-    await executeTanstackLoop(
-      baseOptions({ onBeforeDispatch, maxIterations: 3 }),
-      new AbortController(),
-    );
-    // finishReason stop ends the outer loop after one dispatch.
-    expect(onBeforeDispatch).toHaveBeenCalledTimes(1);
-    expect(onBeforeDispatch).toHaveBeenCalledWith(
-      expect.objectContaining({ iteration: 0, lastDispatchAt: null }),
-    );
-  });
-
-  it("honors a veto from onBeforeDispatch without calling chat", async () => {
-    chatCalls.length = 0;
-    const onBeforeDispatch = vi.fn().mockResolvedValue({ veto: { reason: "budget" } });
-    const result = await executeTanstackLoop(
-      baseOptions({ onBeforeDispatch }),
-      new AbortController(),
-    );
-    expect(result.vetoed).toBe(true);
-    expect(result.vetoReason).toBe("budget");
-    expect(chatCalls).toHaveLength(0);
-  });
 });
 
 describe("executeTanstackLoop output ceiling", () => {
   // chat() has no generic output-ceiling option; the ceiling travels in each adapter's
   // modelOptions (adapters.ts outputCeilingOptions, and the wire test in wire.test.ts).
-  it("hands every candidate's adapter an explicit, generous ceiling by default", async () => {
-    await executeTanstackLoop(
-      baseOptions({ fallbackModels: [{ api: "messages", model: "anthropic/x", apiKey: "k" }] }),
-      new AbortController(),
-    );
-    expect(createModelAdapter.mock.calls.map((call) => call[2])).toEqual([
-      DEFAULT_MAX_OUTPUT_TOKENS,
-      DEFAULT_MAX_OUTPUT_TOKENS,
-    ]);
+  it("hands the adapter an explicit, generous ceiling by default", async () => {
+    await executeTanstackLoop(baseOptions(), new AbortController());
+    expect(createModelAdapter.mock.calls[0]?.[2]).toBe(DEFAULT_MAX_OUTPUT_TOKENS);
     expect(DEFAULT_MAX_OUTPUT_TOKENS).toBeGreaterThanOrEqual(16384);
     expect(chatCalls[0]).not.toHaveProperty("maxTokens");
   });
@@ -382,7 +344,6 @@ describe("executeTanstackLoop truncation detection", () => {
       expect(result.outputTruncated).toBe(true);
       expect(result.finishReason).toBe(spelling);
       expect(result.hitIterationLimit).toBe(false);
-      expect(result.vetoed).toBeUndefined();
       expect(result.timedOut).toBeUndefined();
     });
   }
@@ -531,10 +492,7 @@ describe("executeTanstackLoop wall-clock deadline", () => {
       baseOptions({
         maxIterations: 10,
         timeoutMs: 60_000,
-        onBeforeDispatch: () => {
-          controller.abort("run cancelled");
-          return undefined;
-        },
+        onChunk: () => controller.abort("run cancelled"),
       }),
       controller,
     );
@@ -823,22 +781,8 @@ describe("executeTanstackLoop onTurn", () => {
     expect(result.messages).toHaveLength(2);
   });
 
-  it("announces the seed turns even when onBeforeDispatch vetoes before any dispatch", async () => {
-    const turns: Turn[] = [];
-    const result = await executeTanstackLoop(
-      baseOptions({
-        onTurn: (turn) => void turns.push(turn as Turn),
-        onBeforeDispatch: () => ({ veto: { reason: "budget" } }),
-      }),
-      new AbortController(),
-    );
-    expect(result.vetoed).toBe(true);
-    expect(turns.map((turn) => turn.seq)).toEqual([0]);
-  });
-
   it("does not announce a turn from a dispatch that failed mid-stream", async () => {
-    // The retry/failover adapter buffers a whole attempt before yielding, so partial
-    // assistant text must never reach the hook. Model it as a throwing dispatch.
+    // A failed dispatch can emit text, but must not announce a completed turn.
     scriptedChunks = [{ type: "RUN_FINISHED", finishReason: "stop" }];
     scriptedAppends = [
       [{ id: "a1", role: "assistant", parts: [{ type: "text", content: "partial" }] }],

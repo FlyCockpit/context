@@ -22,7 +22,6 @@ const originalEnv = {
   VITE_APP_NAME: process.env.VITE_APP_NAME,
   VITE_SERVER_URL: process.env.VITE_SERVER_URL,
   NODE_ENV: process.env.NODE_ENV,
-  BRAND_FROM_SHELL: process.env.BRAND_FROM_SHELL,
 };
 
 function restoreEnv() {
@@ -100,59 +99,26 @@ describe("loadRootDotenv — apps/web/.env* VITE_APP_NAME fallback", () => {
     expect(process.env.VITE_APP_NAME).toBe("TestLocalMode");
   });
 
-  it("expands cross-file references, nested defaults, shell overrides, and escaped dollar signs without leaking helper vars", () => {
+  it("reads the app name literally from the web env files", () => {
     delete process.env.VITE_APP_NAME;
-    process.env.NODE_ENV = "development";
-    process.env.BRAND_FROM_SHELL = "ShellBrand";
-
-    const crossFileRoot = createRepoFixture({
-      "apps/web/.env": "BRAND=Acme\nBRAND_FROM_SHELL=IgnoredFileBrand\n",
-      "apps/web/.env.local":
-        'VITE_APP_NAME="${BRAND} ${BRAND_FROM_SHELL} ${MISSING:-${ALSO_MISSING:-Context}} \\$5"\n',
+    const literalName = `\${BRAND:-Context}`;
+    const root = createRepoFixture({
+      "apps/web/.env": `BRAND=Acme\nVITE_APP_NAME="${literalName}"\n`,
     });
-    loadRootDotenv({ root: crossFileRoot });
-    expect(process.env.VITE_APP_NAME).toBe("Acme ShellBrand Context $5");
-    expect(process.env.BRAND).toBeUndefined();
 
+    loadRootDotenv({ root });
+    expect(process.env.VITE_APP_NAME).toBe(literalName);
+  });
+
+  it("ignores a web fallback that exceeds the server app-name limit", () => {
     delete process.env.VITE_APP_NAME;
-    const operatorRoot = createRepoFixture({
-      "apps/web/.env": [
-        "EMPTY=",
-        "NONEMPTY=Real",
-        'VITE_APP_NAME="${EMPTY-A}|${EMPTY:-B}|${UNSET-C}|${UNSET:-D}|${EMPTY+E}|${EMPTY:+F}|${UNSET+G}|${UNSET:+H}|${NONEMPTY+I}|${NONEMPTY:+J}"',
-      ].join("\n"),
+    const literalName = `\${COCKPIT_CONTEXT_ORGANIZATION_NAME:-Northwind Engineering} \${COCKPIT_CONTEXT_PRODUCT_NAME:-Cockpit Context}`;
+    const root = createRepoFixture({
+      "apps/web/.env": `VITE_APP_NAME="${literalName}"\n`,
     });
-    loadRootDotenv({ root: operatorRoot });
-    expect(process.env.VITE_APP_NAME).toBe("A|B|C|D|||||I|J");
 
-    delete process.env.VITE_APP_NAME;
-    const orderRoot = createRepoFixture({
-      "apps/web/.env": [
-        "BEFORE=Acme",
-        'VITE_APP_NAME="${BEFORE} ${AFTER:-Default} Context"',
-        "AFTER=Late",
-      ].join("\n"),
-    });
-    loadRootDotenv({ root: orderRoot });
-    expect(process.env.VITE_APP_NAME).toBe("Acme Default Context");
-    expect(process.env.BEFORE).toBeUndefined();
-    expect(process.env.AFTER).toBeUndefined();
-
-    delete process.env.VITE_APP_NAME;
-    const selfRefRoot = createRepoFixture({
-      "apps/web/.env": 'VITE_APP_NAME="${VITE_APP_NAME:-Acme} Context"\n',
-    });
-    loadRootDotenv({ root: selfRefRoot });
-    expect(process.env.VITE_APP_NAME).toBe("Acme Context");
-
-    delete process.env.VITE_APP_NAME;
-    const cycleRoot = createRepoFixture({
-      "apps/web/.env": 'A=$B\nB=$A\nVITE_APP_NAME="${A:-Safe Fallback}"\n',
-    });
-    loadRootDotenv({ root: cycleRoot });
-    expect(process.env.VITE_APP_NAME).toBe("Safe Fallback");
-    expect(process.env.A).toBeUndefined();
-    expect(process.env.B).toBeUndefined();
+    loadRootDotenv({ root });
+    expect(process.env.VITE_APP_NAME).toBeUndefined();
   });
 
   it("never overrides an already-set process.env or root .env VITE_APP_NAME and honors includeWebAppName: false", () => {

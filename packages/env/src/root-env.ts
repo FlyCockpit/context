@@ -26,6 +26,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { APP_NAME_MAX_LENGTH } from "@cockpit-context/env/app-name";
 import { config as loadEnv, parse as parseEnv } from "dotenv";
 
 /**
@@ -100,106 +101,22 @@ export interface LoadRootDotenvOptions {
   root?: string;
 }
 
-function findClosingBrace(input: string, openIndex: number): number {
-  let depth = 1;
-  for (let i = openIndex + 1; i < input.length; i += 1) {
-    if (input[i] === "\\" && i + 1 < input.length) {
-      i += 1;
-      continue;
-    }
-    if (input[i] === "$" && input[i + 1] === "{") {
-      depth += 1;
-      i += 1;
-      continue;
-    }
-    if (input[i] === "}") {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
-}
-
 /**
- * Expand Vite/dotenv-expand v13 variable references (`$VAR`, `${VAR}`,
- * `${VAR:-alt}`, `${VAR-alt}`, `${VAR:+alt}`, `${VAR+alt}`, nested braces,
- * and `\$` escapes) against an already-expanded environment map.
- */
-function expandEnvValue(raw: string, expandedEnv: Record<string, string | undefined>): string {
-  let out = "";
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i]!;
-    if (ch === "\\" && raw[i + 1] === "$") {
-      out += "$";
-      i += 1;
-      continue;
-    }
-    if (ch !== "$") {
-      out += ch;
-      continue;
-    }
-    if (raw[i + 1] === "{") {
-      const close = findClosingBrace(raw, i + 1);
-      if (close === -1) {
-        out += ch;
-        continue;
-      }
-      const inner = raw.slice(i + 2, close);
-      const match = /^([A-Za-z_][A-Za-z0-9_]*)(?:(:?-|:?\+)([\s\S]*))?$/.exec(inner);
-      if (!match) {
-        out += raw.slice(i, close + 1);
-        i = close;
-        continue;
-      }
-      const [, name, op, operand = ""] = match;
-      const val = expandedEnv[name!];
-      if (!op) {
-        out += val ?? "";
-      } else if (op === ":-" || op === "-") {
-        out += val !== undefined && val !== "" ? val : expandEnvValue(operand, expandedEnv);
-      } else if (op === ":+" || op === "+") {
-        out += val !== undefined && val !== "" ? expandEnvValue(operand, expandedEnv) : "";
-      }
-      i = close;
-      continue;
-    }
-    const bare = /^[A-Za-z_][A-Za-z0-9_]*/.exec(raw.slice(i + 1));
-    if (bare) {
-      out += expandedEnv[bare[0]] ?? "";
-      i += bare[0].length;
-      continue;
-    }
-    out += ch;
-  }
-  return out;
-}
-
-/**
- * Read only `VITE_APP_NAME` from `apps/web/.env*` in Vite's exact file
- * precedence order (`.env` < `.env.local` < `.env.<mode>` < `.env.<mode>.local`),
- * merging keys across files and expanding progressively in declaration order
- * against a private copy of `process.env` (matching Vite's `dotenv-expand` v13)
- * so only the resolved `VITE_APP_NAME` is published.
+ * Read only `VITE_APP_NAME` from `apps/web/.env*` in Vite's file
+ * precedence order (`.env` < `.env.local` < `.env.<mode>` < `.env.<mode>.local`).
+ * Only a literal name that fits the server limit can be used as a fallback.
  */
 function readWebAppNameFallback(root: string, mode: string): string | undefined {
   const webDir = path.join(root, "apps", "web");
   const candidates = [".env", ".env.local", `.env.${mode}`, `.env.${mode}.local`];
-  const merged: Record<string, string> = {};
+  let resolved: string | undefined;
   for (const filename of candidates) {
     const filePath = path.join(webDir, filename);
     if (!fs.existsSync(filePath)) continue;
-    Object.assign(merged, parseEnv(fs.readFileSync(filePath, "utf-8")));
+    resolved = parseEnv(fs.readFileSync(filePath, "utf-8")).VITE_APP_NAME ?? resolved;
   }
-  if (!Object.hasOwn(merged, "VITE_APP_NAME")) {
-    return undefined;
-  }
-  const expandedEnv: Record<string, string | undefined> = { ...process.env };
-  for (const [key, value] of Object.entries(merged)) {
-    if (Object.hasOwn(process.env, key)) continue;
-    expandedEnv[key] = expandEnvValue(value, expandedEnv);
-  }
-  const resolved = expandedEnv.VITE_APP_NAME;
-  return resolved && resolved.trim().length > 0 ? resolved : undefined;
+  const name = resolved?.trim();
+  return name && name.length <= APP_NAME_MAX_LENGTH ? name : undefined;
 }
 
 /**

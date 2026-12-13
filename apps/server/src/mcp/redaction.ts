@@ -6,8 +6,6 @@
  * string, and the value of any key that names a credential. Dependency
  * source is untrusted text and can contain such strings too, so answers pass
  * through here as well.
- *
- * Never throws; always returns a new value.
  */
 
 /** Marker substituted for every redacted value. */
@@ -46,27 +44,34 @@ const AUTHORIZATION_VALUE = /\b(?:Bearer|DPoP)\s+[A-Za-z0-9._~+/=-]{16,}/gi;
 /** Compact JWS/JWT (three base64url segments, header starting `eyJ`). */
 const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 
-function redactString(value: string): string {
+export function redactString(value: string): string {
   return value
     .replace(EMBEDDED_TOKEN, MCP_REDACTED_VALUE)
     .replace(AUTHORIZATION_VALUE, MCP_REDACTED_VALUE)
     .replace(JWT, MCP_REDACTED_VALUE);
 }
 
-const MAX_REDACTION_DEPTH = 24;
+const MAX_DEPTH = 24;
 
-/** Recursively redact credential values and credential-value keys. */
-export function redactSecrets(value: unknown, depth = 0): unknown {
-  if (depth > MAX_REDACTION_DEPTH) return MCP_REDACTED_VALUE;
+/** Redact credentials and serialize tool output in one bounded traversal. */
+export function toJsonSafe(value: unknown, depth = 0): unknown {
+  if (depth > MAX_DEPTH) return "[max-depth-elided]";
   if (typeof value === "string") return redactString(value);
-  if (Array.isArray(value)) return value.map((entry) => redactSecrets(entry, depth + 1));
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value === "function") return "[function-elided]";
+  if (value instanceof Date) return value.toISOString();
+  if (value instanceof Uint8Array) return "[bytes-elided]";
+  if (Array.isArray(value)) return value.map((entry) => toJsonSafe(entry, depth + 1));
   if (typeof value === "object" && value !== null) {
-    if (value instanceof Date || value instanceof Uint8Array) return value;
     const out: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value)) {
-      out[key] = isCredentialValueKey(key) ? MCP_REDACTED_VALUE : redactSecrets(entry, depth + 1);
+      if (key === "__proto__") continue;
+      const redacted = isCredentialValueKey(key) ? MCP_REDACTED_VALUE : entry;
+      if (redacted !== undefined) out[key] = toJsonSafe(redacted, depth + 1);
     }
     return out;
   }
-  return value;
+  return null;
 }
