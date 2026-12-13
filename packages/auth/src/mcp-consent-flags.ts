@@ -1,36 +1,27 @@
 /**
- * The two per-connection flags a person sets on the MCP consent page —
- * "Allow this agent to propose packages" (default on) and "Auto-approve its
- * proposals" (default off) — carried from the approval into the `McpGrant`
- * the authorization code exchanges into (docs/mcp.md).
- *
- * Adapted from ws-model-proxy's `mcp-consent-level.ts`, which records a
- * READ/FULL level the same way. The consent page posts
- * `{ accept, allowPropose, autoApprove, oauth_query }` to Better-Auth's
- * `/oauth2/consent`: a cookie-session endpoint behind Better-Auth's origin
- * check, with the transaction pinned by the signed `oauth_query`. The flags
- * are fields of that body only; nothing the client controls (authorize
- * parameters, scope, the signed query) is ever read as a flag. Absent flags
- * mean the defaults, and `autoApprove` is forced off without `allowPropose`
- * (the same rule as `mcpTokens.create`).
- *
- * - before: refuse a non-boolean flag.
- * - after: when the approval issued a code, record the flags on the exact
- *   grant generation the code exchanges into BEFORE the response (and so the
- *   code) reaches the browser. A storage failure withholds the code (500)
- *   and forgets the remembered consent, so the next authorize shows the page
- *   again instead of silently keeping the old flags.
- *
- * Remembered consent (no page shown) writes nothing: re-authorization keeps
- * the flags last chosen. They can be changed later on the connections page
- * (`mcpConnections.update`).
+ * Better Auth owns the signed OAuth transaction. This plugin checks the scope
+ * selection and records the approved scopes and proposal flags on the exact
+ * grant before the authorization code is returned. A write failure withholds
+ * the code and clears remembered consent so a retry shows the approval page.
  */
 import { getOAuthProviderState } from "@better-auth/oauth-provider";
 import prisma from "@cockpit-context/db";
 import type { BetterAuthPlugin } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
-import { deriveMcpConsentReferenceId } from "./mcp-grant";
-import { hasLiveSession, withUserCredentialTransaction } from "./oauth-revocation";
+import { z } from "zod";
+import {
+  MCP_ADMIN_SCOPE,
+  MCP_TOOL_SCOPES,
+  type McpScope,
+  mcpToolScopes,
+  parseMcpScopes,
+} from "./mcp-config";
+import { checkMcpAdminTokenResponse, deriveMcpConsentReferenceId } from "./mcp-grant";
+import {
+  hasLiveMcpAdminAuthority,
+  hasLiveSession,
+  withUserCredentialTransaction,
+} from "./oauth-revocation";
 
 /** Better-Auth's consent endpoint path (router-relative). */
 export const MCP_CONSENT_ENDPOINT_PATH = "/oauth2/consent";
@@ -42,7 +33,7 @@ export function normalizeMcpFlags(allowPropose: boolean, autoApprove: boolean): 
   return { allowPropose, autoApprove: allowPropose && autoApprove };
 }
 
-/** The defaults: the same as the token dialog's. */
+/** Proposal flag defaults within the scope the person approved. */
 export const DEFAULT_MCP_GRANT_FLAGS: McpGrantFlags = { allowPropose: true, autoApprove: false };
 
 function bodyRecord(body: unknown): Record<string, unknown> {
@@ -58,6 +49,30 @@ export function consentFlagsOf(body: unknown): McpGrantFlags | null {
   const autoApprove = record.autoApprove ?? DEFAULT_MCP_GRANT_FLAGS.autoApprove;
   if (typeof allowPropose !== "boolean" || typeof autoApprove !== "boolean") return null;
   return normalizeMcpFlags(allowPropose, autoApprove);
+}
+
+/**
+ * OAuth's scope must be a subset of the signed request. The explicit tool choices can
+ * narrow it further, e.g. selecting read only for a client that requested legacy mcp.
+ */
+export function consentScopesOf(body: unknown, signedQuery: string): McpScope[] | null {
+  const { scope, mcpScopes } = bodyRecord(body);
+  const requested = parseMcpScopes(new URLSearchParams(signedQuery).get("scope"));
+  const accepted = typeof scope === "string" ? parseMcpScopes(scope) : requested;
+  if (accepted.some((entry) => !requested.includes(entry))) return null;
+  const offered = mcpToolScopes(accepted);
+  const choice = z
+    .array(z.enum(MCP_TOOL_SCOPES))
+    .min(1)
+    .max(MCP_TOOL_SCOPES.length)
+    .safeParse(mcpScopes === undefined ? offered : mcpScopes);
+  if (!choice.success || choice.data.some((entry) => !offered.includes(entry))) return null;
+  if (
+    offered.includes(MCP_ADMIN_SCOPE) &&
+    (typeof scope !== "string" || !choice.data.includes(MCP_ADMIN_SCOPE))
+  )
+    return null;
+  return [...new Set(choice.data)];
 }
 
 /** Whether the body approves (Better-Auth treats anything but `true` as a denial). */
@@ -96,7 +111,7 @@ function invalidFlags(): APIError {
 }
 
 /**
- * Records the person's flags on the exact grant generation
+ * Records the approved permissions on the exact grant generation
  * `(userId, clientId, referenceId)`. Creates the grant when absent (code
  * exchange then reuses it), updates an active one, and leaves a tombstone
  * alone (code exchange rejects it): returns null for a tombstone. Throws on a
@@ -108,6 +123,7 @@ export async function recordConsentedMcpGrantFlags(input: {
   clientId: string;
   referenceId: string;
   clientName: string | null;
+  scopes: McpScope[];
   flags: McpGrantFlags;
 }): Promise<{ grantId: string } | null> {
   const key = {
@@ -121,6 +137,19 @@ export async function recordConsentedMcpGrantFlags(input: {
     if (!(await hasLiveSession(tx, input.userId, input.sessionId))) {
       throw new APIError("UNAUTHORIZED");
     }
+    if (
+      input.scopes.includes(MCP_ADMIN_SCOPE) &&
+      !(await hasLiveMcpAdminAuthority(tx, input.userId))
+    ) {
+      throw new APIError("FORBIDDEN");
+    }
+    const permissions = {
+      scopes: input.scopes,
+      ...normalizeMcpFlags(
+        input.scopes.includes("mcp:propose") && input.flags.allowPropose,
+        input.flags.autoApprove,
+      ),
+    };
     // ON CONFLICT DO NOTHING: a racing create never aborts this transaction.
     const inserted = await tx.mcpGrant.createMany({
       data: [
@@ -129,7 +158,7 @@ export async function recordConsentedMcpGrantFlags(input: {
           clientId: input.clientId,
           referenceId: input.referenceId,
           clientName: input.clientName,
-          ...input.flags,
+          ...permissions,
         },
       ],
       skipDuplicates: true,
@@ -143,7 +172,7 @@ export async function recordConsentedMcpGrantFlags(input: {
     if (inserted.count === 0) {
       await tx.mcpGrant.updateMany({
         where: { id: row.id, revokedAt: null },
-        data: { ...input.flags, ...(input.clientName ? { clientName: input.clientName } : {}) },
+        data: { ...permissions, ...(input.clientName ? { clientName: input.clientName } : {}) },
       });
     }
     return { grantId: row.id };
@@ -155,7 +184,7 @@ function errorClass(error: unknown): string {
 }
 
 /**
- * The Better-Auth plugin carrying the consent page's flags into the grant.
+ * The Better-Auth plugin carrying the consent page's permissions into the grant.
  * Composed right after `mcp()`, so the provider's own before hook has
  * verified the signed query first.
  */
@@ -169,10 +198,28 @@ export function mcpConsentFlags({ secret }: { secret: string }) {
           handler: createAuthMiddleware(async (ctx) => {
             if (!consentAccepts(ctx.body)) return;
             if (consentFlagsOf(ctx.body) === null) throw invalidFlags();
+            const query = await signedQueryOf();
+            const scopes = query === null ? null : consentScopesOf(ctx.body, query);
+            if (scopes === null) throw new APIError("BAD_REQUEST", { error: "invalid_scope" });
+            if (scopes.includes(MCP_ADMIN_SCOPE)) {
+              const session = await getSessionFromCtx(ctx);
+              if (!session || !(await hasLiveMcpAdminAuthority(prisma, session.user.id))) {
+                throw new APIError("FORBIDDEN");
+              }
+            }
           }),
         },
       ],
       after: [
+        {
+          matcher: (ctx) => ctx.path === "/oauth2/token",
+          handler: createAuthMiddleware(async (ctx) => {
+            const { scope, access_token: accessToken } = bodyRecord(ctx.context.returned);
+            if (typeof scope === "string" && parseMcpScopes(scope).includes(MCP_ADMIN_SCOPE)) {
+              await checkMcpAdminTokenResponse(accessToken);
+            }
+          }),
+        },
         {
           matcher: (ctx) => ctx.path === MCP_CONSENT_ENDPOINT_PATH,
           handler: createAuthMiddleware(async (ctx) => {
@@ -186,6 +233,8 @@ export function mcpConsentFlags({ secret }: { secret: string }) {
               // The endpoint itself required both; refusing keeps the code from the browser.
               throw new APIError("BAD_REQUEST", { error: "invalid_request" });
             }
+            const scopes = query === null ? null : consentScopesOf(ctx.body, query);
+            if (scopes === null) throw new APIError("BAD_REQUEST", { error: "invalid_scope" });
             const referenceId = deriveMcpConsentReferenceId({
               secret,
               sessionId: session.session.id,
@@ -202,6 +251,7 @@ export function mcpConsentFlags({ secret }: { secret: string }) {
                 clientId,
                 referenceId,
                 clientName: client?.name ?? null,
+                scopes,
                 flags,
               });
             } catch (error) {
@@ -221,7 +271,11 @@ export function mcpConsentFlags({ secret }: { secret: string }) {
                   errorClass(forgetError),
                 );
               }
-              if (error instanceof APIError && error.status === "UNAUTHORIZED") throw error;
+              if (
+                error instanceof APIError &&
+                (error.status === "UNAUTHORIZED" || error.status === "FORBIDDEN")
+              )
+                throw error;
               throw new APIError("INTERNAL_SERVER_ERROR", { error: "server_error" });
             }
           }),

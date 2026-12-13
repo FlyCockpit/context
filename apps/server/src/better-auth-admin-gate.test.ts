@@ -22,7 +22,7 @@ vi.mock("@cockpit-context/auth", () => ({
 
 const { default: prisma } = await import("@cockpit-context/db");
 const { invalidateForceTwoFactorSettingsCache } = await import(
-  "@cockpit-context/api/lib/two-factor-policy"
+  "@cockpit-context/auth/server-two-factor-policy"
 );
 const { betterAuthAdminGate } = await import("./better-auth-admin-gate");
 

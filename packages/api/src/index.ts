@@ -1,15 +1,17 @@
 import { isUserBanned } from "@cockpit-context/auth/ban";
-import { isAdminRole } from "@cockpit-context/auth/roles";
+import {
+  adminUserFailure,
+  isTwoFactorPolicySatisfied,
+} from "@cockpit-context/auth/server-two-factor-policy";
 import { ORPCError, os } from "@orpc/server";
 
 import type { Context } from "./context";
-import { isTwoFactorPolicySatisfied } from "./lib/two-factor-policy";
 
 export {
   invalidateForceTwoFactorSettingsCache,
   isForcedTwoFactorEnabledForRole,
   isTwoFactorPolicySatisfied,
-} from "./lib/two-factor-policy";
+} from "@cockpit-context/auth/server-two-factor-policy";
 
 const o = os.$context<Context>();
 
@@ -35,7 +37,9 @@ export type SessionAccessFailure = "unauthenticated" | "banned";
  * Long-lived subscriptions re-read the ban state from the database when they
  * open. The registry (lib/live-streams.ts) closes them when the ban is announced.
  */
-export function checkSessionAccess<S extends NonNullable<Context["session"]>>(
+type SessionUser = NonNullable<Context["session"]>["user"];
+
+export function checkSessionAccess<S extends { user: Pick<SessionUser, "banned" | "banExpires"> }>(
   session: S | null | undefined,
 ): { ok: true; session: S } | { ok: false; reason: SessionAccessFailure } {
   if (!session?.user) return { ok: false, reason: "unauthenticated" };
@@ -92,16 +96,20 @@ export type AdminAuthorityFailure =
  * (apps/server/src/admin-session-gate.ts) all call this and only map the
  * failure to their own response. Do not re-derive the rule elsewhere.
  */
-export async function checkAdminAuthority<S extends NonNullable<Context["session"]>>(
+export async function checkAdminAuthority<
+  S extends {
+    user: Pick<
+      SessionUser,
+      "banned" | "banExpires" | "emailVerified" | "role" | "createdAt" | "twoFactorEnabled"
+    >;
+  },
+>(
   session: S | null | undefined,
 ): Promise<{ ok: true; session: S } | { ok: false; reason: AdminAuthorityFailure }> {
   const access = checkSessionAccess(session);
   if (!access.ok) return access;
-  const { user } = access.session;
-  if (!user.emailVerified) return { ok: false, reason: "unverified" };
-  if (!isAdminRole(user.role)) return { ok: false, reason: "not-admin" };
-  if (!(await isTwoFactorPolicySatisfied(user))) return { ok: false, reason: "two-factor" };
-  return access;
+  const reason = await adminUserFailure(access.session.user);
+  return reason === null ? access : { ok: false, reason };
 }
 
 const ADMIN_FORBIDDEN_MESSAGES: Record<

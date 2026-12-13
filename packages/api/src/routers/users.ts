@@ -416,6 +416,7 @@ export const usersRouter = {
         input.userId,
         async (tx, target) => {
           if (target.role === input.role) return null;
+          await lockUserCredentials(tx, input.userId);
           await tx.user.update({ where: { id: input.userId }, data: { role: input.role } });
           if (isAdminRole(target.role) && input.role !== "admin") {
             await tx.session.deleteMany({ where: { impersonatedBy: input.userId } });

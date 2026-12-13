@@ -1,16 +1,22 @@
+import {
+  MCP_ADMIN_SCOPE,
+  MCP_LEGACY_SCOPE,
+  type McpScope,
+  mcpToolScopes,
+  parseMcpScopes,
+} from "@cockpit-context/auth/mcp-config";
+import { isAdminRole } from "@cockpit-context/auth/roles";
 import { Button } from "@cockpit-context/ui/components/button";
 import { Skeleton } from "@cockpit-context/ui/components/skeleton";
-import { cn } from "@cockpit-context/ui/lib/utils";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Globe, X } from "lucide-react";
+import { Globe } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { FlagSwitches } from "@/components/access/flag-switches";
+import { McpScopeFields } from "@/components/access/flag-switches";
 import { AuthCard, AuthScreen } from "@/components/auth/auth-screen";
 import { ClientTile } from "@/components/mcp/client-tile";
 import { useAuthSession } from "@/hooks/use-auth-session";
-import { type ConnectionFlags, consentCapabilities, normalizeFlags } from "@/lib/access";
 import { authClient } from "@/lib/auth-client";
 import {
   isLoopbackHost,
@@ -20,29 +26,13 @@ import {
   toMcpPublicClientInfo,
 } from "@/lib/mcp-oauth-search";
 
-/**
- * The MCP OAuth consent page (docs/mcp.md), ported from
- * ws-model-proxy.
- *
- * Shows the client's name (from the session-authenticated
- * `/oauth2/public-client`, display-safe fields only), the host the answer
- * returns to (the SIGNED `redirect_uri`, never the client's self-declared
- * URL), what the agent can and cannot do, and the connection's two flags
- * (the same `FlagSwitches` as the create-token dialog). Approve and Deny both post to
- * `/oauth2/consent`; the signed `oauth_query` is attached by
- * `oauthProviderClient()`. The flags travel in the same body and the
- * server records them on the grant before the code reaches the browser
- * (packages/auth/src/mcp-consent-flags.ts). The page navigates only on a
- * server answer with `redirect: true` and a `url`.
- */
-
-type Phase = "review" | "submitting" | "denied" | "invalid";
-
-/** Better-Auth's consent body plus the two flags its schema does not declare. */
+/** Better Auth attaches the signed authorization query to the consent request. */
 type ConsentBody = NonNullable<Parameters<typeof authClient.oauth2.consent>[0]> & {
-  allowPropose?: boolean;
+  mcpScopes?: McpScope[];
   autoApprove?: boolean;
 };
+
+type Phase = "review" | "submitting" | "denied" | "invalid";
 
 export function McpConsentPage({ rawSearch }: { rawSearch: string }) {
   const { t } = useTranslation(["auth"]);
@@ -51,7 +41,15 @@ export function McpConsentPage({ rawSearch }: { rawSearch: string }) {
   const [phase, setPhase] = useState<Phase>("review");
   const session = useAuthSession();
   // The person's choice only, never read from the URL the client built.
-  const [flags, setFlags] = useState<ConnectionFlags>({ allowPropose: true, autoApprove: false });
+  const [scopes, setScopes] = useState<McpScope[]>(["mcp:read"]);
+  const [autoApprove, setAutoApprove] = useState(false);
+  const requested = parseMcpScopes(new URLSearchParams(rawSearch).get("scope"));
+  const canAdmin =
+    session.state.status === "authenticated" && isAdminRole(session.state.session.user.role);
+  const available = mcpToolScopes(requested).filter(
+    (scope) => scope !== MCP_ADMIN_SCOPE || canAdmin,
+  );
+  const selected = scopes.filter((scope) => available.includes(scope));
 
   const client = useQuery({
     queryKey: ["mcp-consent-client", info.clientId, rawSearch],
@@ -67,9 +65,18 @@ export function McpConsentPage({ rawSearch }: { rawSearch: string }) {
   });
 
   const submit = async (accept: boolean) => {
+    if (accept && selected.length === 0) return;
     setPhase("submitting");
     try {
-      const body: ConsentBody = accept ? { accept, ...normalizeFlags(flags) } : { accept };
+      const oauthScopes = requested.filter(
+        (scope) =>
+          scope === "offline_access" ||
+          selected.some((item) => item === scope) ||
+          (scope === MCP_LEGACY_SCOPE && selected.some((item) => !requested.includes(item))),
+      );
+      const body: ConsentBody = accept
+        ? { accept, scope: oauthScopes.join(" "), mcpScopes: selected, autoApprove }
+        : { accept };
       const result = await authClient.oauth2.consent(body);
       const url = result.error ? null : resolveOauthRedirectUrl(result.data);
       if (url !== null) {
@@ -159,27 +166,23 @@ export function McpConsentPage({ rawSearch }: { rawSearch: string }) {
           ) : null}
         </div>
       </div>
-      <div className="grid min-w-0 gap-3 rounded-lg border p-3 text-sm sm:grid-cols-2">
-        <CapabilityList
-          title={t("auth:mcpConsent.canTitle")}
-          items={consentCapabilities(flags).map((key) => t(`auth:mcpConsent.can.${key}`))}
-          allowed
-        />
-        <CapabilityList
-          title={t("auth:mcpConsent.cannotTitle")}
-          items={[t("auth:mcpConsent.cannot.settings")]}
-          allowed={false}
-        />
-      </div>
-      <FlagSwitches
-        variant="form"
-        value={flags}
-        onChange={setFlags}
-        disabled={phase !== "review"}
+      <McpScopeFields
+        available={available}
+        scopes={selected}
+        setScopes={setScopes}
+        autoApprove={autoApprove}
+        setAutoApprove={setAutoApprove}
       />
+      <p className="text-xs text-pretty text-muted-foreground">
+        {t("auth:mcpConsent.cannot.settings")}
+      </p>
       <p className="text-xs text-pretty text-muted-foreground">{t("auth:mcpConsent.manageNote")}</p>
       <div className="space-y-2">
-        <Button className="min-h-[44px] w-full" onClick={() => void submit(true)}>
+        <Button
+          className="min-h-[44px] w-full"
+          disabled={selected.length === 0}
+          onClick={() => void submit(true)}
+        >
           {t("auth:mcpConsent.accept")}
         </Button>
         <Button
@@ -191,36 +194,5 @@ export function McpConsentPage({ rawSearch }: { rawSearch: string }) {
         </Button>
       </div>
     </AuthCard>
-  );
-}
-
-function CapabilityList({
-  title,
-  items,
-  allowed,
-}: {
-  title: string;
-  items: string[];
-  allowed: boolean;
-}) {
-  const Icon = allowed ? Check : X;
-  return (
-    <div className="min-w-0 space-y-1.5">
-      <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{title}</p>
-      <ul className="space-y-1">
-        {items.map((item) => (
-          <li key={item} className="flex min-w-0 items-start gap-2">
-            <Icon
-              aria-hidden="true"
-              className={cn(
-                "mt-0.5 size-4 shrink-0",
-                allowed ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground",
-              )}
-            />
-            <span className="min-w-0 text-pretty">{item}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
   );
 }

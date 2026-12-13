@@ -24,8 +24,8 @@ describe("FlagSwitches", () => {
     const value = { allowPropose: true, autoApprove: false };
     const html = render(
       <>
-        <FlagSwitches variant="row" subject="Work laptop" value={value} onChange={vi.fn()} />
-        <FlagSwitches variant="row" subject="CI runner" value={value} onChange={vi.fn()} />
+        <FlagSwitches subject="Work laptop" value={value} onChange={vi.fn()} />
+        <FlagSwitches subject="CI runner" value={value} onChange={vi.fn()} />
       </>,
     );
     const names = [...html.matchAll(/role="switch"[^>]*aria-label="([^"]+)"/g)].map(

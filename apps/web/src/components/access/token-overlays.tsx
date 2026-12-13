@@ -1,3 +1,9 @@
+import {
+  MCP_DEFAULT_SCOPES,
+  MCP_TOOL_SCOPES,
+  type McpScope,
+} from "@cockpit-context/auth/mcp-config";
+import { isAdminRole } from "@cockpit-context/auth/roles";
 import { Button } from "@cockpit-context/ui/components/button";
 import {
   Dialog,
@@ -26,11 +32,12 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 
-import { FlagSwitches } from "@/components/access/flag-switches";
+import { McpScopeFields } from "@/components/access/flag-switches";
 import { SecretReveal } from "@/components/access/secret-reveal";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { InlineRetry } from "@/components/inline-retry";
 import { SegmentedControl } from "@/components/segmented-control";
+import { useAuthSession } from "@/hooks/use-auth-session";
 import { useHomeStatus } from "@/hooks/use-home-status";
 import {
   claudeTokenCommand,
@@ -41,7 +48,6 @@ import {
   expiryFromChoice,
   type McpToken,
   mcpJsonConfig,
-  normalizeFlags,
 } from "@/lib/access";
 import { orpc } from "@/utils/orpc";
 
@@ -118,7 +124,7 @@ export function CreateTokenDialog({
 type CreateInput = {
   name: string;
   expiresAt: Date | null;
-  allowPropose: boolean;
+  scopes: McpScope[];
   autoApprove: boolean;
 };
 
@@ -130,11 +136,14 @@ function CreateTokenForm({
   onCancel: () => void;
 }) {
   const { t } = useTranslation(["dashboard", "common"]);
+  const { state } = useAuthSession();
+  const canAdmin = state.status === "authenticated" && isAdminRole(state.session.user.role);
+  const availableScopes = canAdmin ? MCP_TOOL_SCOPES : MCP_DEFAULT_SCOPES;
   const form = useForm({
     defaultValues: {
       name: "",
       expiry: DEFAULT_EXPIRY as ExpiryChoice,
-      allowPropose: true,
+      scopes: ["mcp:read"] as McpScope[],
       autoApprove: false,
     },
     validators: {
@@ -145,7 +154,7 @@ function CreateTokenForm({
           .min(1, t("dashboard:access.tokens.form.nameRequired"))
           .max(NAME_MAX, t("dashboard:access.tokens.form.nameTooLong", { max: NAME_MAX })),
         expiry: z.enum(EXPIRY_CHOICES),
-        allowPropose: z.boolean(),
+        scopes: z.array(z.enum(MCP_TOOL_SCOPES)).min(1),
         autoApprove: z.boolean(),
       }),
     },
@@ -153,7 +162,8 @@ function CreateTokenForm({
       await onSubmit({
         name: value.name.trim(),
         expiresAt: expiryFromChoice(value.expiry, Date.now()),
-        ...normalizeFlags(value),
+        scopes: value.scopes.filter((scope) => availableScopes.some((item) => item === scope)),
+        autoApprove: value.autoApprove,
       });
     },
   });
@@ -197,23 +207,29 @@ function CreateTokenForm({
       </form.Field>
       <form.Subscribe
         selector={(state) => ({
-          allowPropose: state.values.allowPropose,
+          scopes: state.values.scopes,
           autoApprove: state.values.autoApprove,
         })}
       >
-        {(flags) => (
-          <FlagSwitches
-            variant="form"
-            value={flags}
-            onChange={(next) => {
-              form.setFieldValue("allowPropose", next.allowPropose);
-              form.setFieldValue("autoApprove", next.autoApprove);
-            }}
+        {({ scopes, autoApprove }) => (
+          <McpScopeFields
+            available={availableScopes}
+            scopes={scopes}
+            setScopes={(value) => form.setFieldValue("scopes", value)}
+            autoApprove={autoApprove}
+            setAutoApprove={(value) => form.setFieldValue("autoApprove", value)}
           />
         )}
       </form.Subscribe>
-      <form.Subscribe selector={(state) => state.isSubmitting}>
-        {(isSubmitting) => (
+      <form.Subscribe
+        selector={(state) => ({
+          isSubmitting: state.isSubmitting,
+          hasScope: state.values.scopes.some((scope) =>
+            availableScopes.some((item) => item === scope),
+          ),
+        })}
+      >
+        {({ isSubmitting, hasScope }) => (
           <DialogFooter>
             <Button
               type="button"
@@ -224,7 +240,7 @@ function CreateTokenForm({
             >
               {t("common:actions.cancel")}
             </Button>
-            <Button type="submit" size="touch" disabled={isSubmitting}>
+            <Button type="submit" size="touch" disabled={isSubmitting || !hasScope}>
               {isSubmitting
                 ? t("dashboard:access.tokens.create.pending")
                 : t("dashboard:access.tokens.create.submit")}

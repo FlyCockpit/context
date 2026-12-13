@@ -1,4 +1,11 @@
+import { checkAdminAuthority } from "@cockpit-context/api";
 import { isUserBanned } from "@cockpit-context/auth/ban";
+import {
+  MCP_ADMIN_SCOPE,
+  type McpScope,
+  mcpToolScopes,
+  parseMcpScopes,
+} from "@cockpit-context/auth/mcp-config";
 import { MCP_GRANT_ID_CLAIM } from "@cockpit-context/auth/mcp-grant";
 import type defaultPrisma from "@cockpit-context/db";
 import type { Prisma } from "@cockpit-context/db";
@@ -36,6 +43,7 @@ export interface McpIdentity {
   credential: McpCredential;
   /** Token name or OAuth client name: the connection's display label. */
   label: string;
+  scopes: McpScope[];
   allowPropose: boolean;
   autoApprove: boolean;
 }
@@ -51,7 +59,15 @@ export type McpCredentialPrisma = {
  * cascading delete, so a credential row never outlives its user.
  */
 const credentialUserSelect = {
-  select: { id: true, banned: true, banExpires: true },
+  select: {
+    id: true,
+    banned: true,
+    banExpires: true,
+    role: true,
+    emailVerified: true,
+    twoFactorEnabled: true,
+    createdAt: true,
+  },
 } satisfies Prisma.UserDefaultArgs;
 
 const agentTokenSelect = {
@@ -59,6 +75,7 @@ const agentTokenSelect = {
   userId: true,
   name: true,
   secretDigest: true,
+  scopes: true,
   allowPropose: true,
   autoApprove: true,
   revokedAt: true,
@@ -72,6 +89,7 @@ const grantSelect = {
   userId: true,
   clientId: true,
   clientName: true,
+  scopes: true,
   allowPropose: true,
   autoApprove: true,
   revokedAt: true,
@@ -117,6 +135,33 @@ function isTouchDue(lastUsedAt: Date | null, now: Date): boolean {
   return !lastUsedAt || lastUsedAt.getTime() < touchThreshold(now).getTime();
 }
 
+async function effectivePermissions(
+  row: {
+    scopes: string[];
+    allowPropose: boolean;
+    autoApprove: boolean;
+    User: Prisma.UserGetPayload<typeof credentialUserSelect>;
+  },
+  signedScopes?: McpScope[],
+) {
+  const scopes = mcpToolScopes(row.scopes).filter(
+    (scope) => signedScopes === undefined || signedScopes.includes(scope),
+  );
+  const adminIndex = scopes.indexOf(MCP_ADMIN_SCOPE);
+  if (adminIndex !== -1 && !(await checkAdminAuthority({ user: row.User })).ok) {
+    scopes.splice(adminIndex, 1);
+  }
+  const allowPropose = scopes.includes("mcp:propose") && row.allowPropose;
+  return { scopes, allowPropose, autoApprove: allowPropose && row.autoApprove };
+}
+
+/** Only signed OAuth scope claims are considered here; the live grant can narrow them further. */
+export function signedMcpScopes(scope: unknown): McpScope[] {
+  if (typeof scope === "string") return mcpToolScopes(parseMcpScopes(scope));
+  if (!Array.isArray(scope) || !scope.every((entry) => typeof entry === "string")) return [];
+  return mcpToolScopes(scope);
+}
+
 /** Verify a `cockpit_context_` API token. */
 export async function resolveAgentToken(
   token: string,
@@ -159,8 +204,7 @@ export async function resolveAgentToken(
       userId: row.userId,
       credential: { kind: "agent_token", tokenId: row.id },
       label: row.name,
-      allowPropose: row.allowPropose,
-      autoApprove: row.allowPropose && row.autoApprove,
+      ...(await effectivePermissions(row)),
     },
   };
 }
@@ -212,8 +256,7 @@ export async function resolveOauthClaims(
       userId: grant.userId,
       credential: { kind: "oauth", grantId: grant.id, clientId: grant.clientId },
       label: grant.clientName ?? "OAuth client",
-      allowPropose: grant.allowPropose,
-      autoApprove: grant.allowPropose && grant.autoApprove,
+      ...(await effectivePermissions(grant, signedMcpScopes(claims.scope))),
     },
   };
 }
@@ -222,30 +265,44 @@ export async function resolveOauthClaims(
 export async function isMcpIdentityLive(
   identity: McpIdentity,
   prisma: McpCredentialPrisma,
+  requireAdmin = false,
 ): Promise<boolean> {
   const credential = identity.credential;
-  if (credential.kind === "agent_token") {
-    const row = await prisma.mcpAgentToken.findUnique({
-      where: { id: credential.tokenId },
-      select: { userId: true, revokedAt: true, expiresAt: true, User: credentialUserSelect },
-    });
-    return (
-      !!row &&
-      row.userId === identity.userId &&
-      row.revokedAt === null &&
-      (row.expiresAt === null || row.expiresAt.getTime() > Date.now()) &&
-      !isUserBanned(row.User)
-    );
+  const row =
+    credential.kind === "agent_token"
+      ? await prisma.mcpAgentToken.findUnique({
+          where: { id: credential.tokenId },
+          select: {
+            userId: true,
+            revokedAt: true,
+            expiresAt: true,
+            scopes: true,
+            User: credentialUserSelect,
+          },
+        })
+      : await prisma.mcpGrant.findUnique({
+          where: { id: credential.grantId },
+          select: {
+            userId: true,
+            clientId: true,
+            revokedAt: true,
+            scopes: true,
+            User: credentialUserSelect,
+          },
+        });
+  if (!row || row.userId !== identity.userId || row.revokedAt !== null || isUserBanned(row.User)) {
+    return false;
   }
-  const row = await prisma.mcpGrant.findUnique({
-    where: { id: credential.grantId },
-    select: { userId: true, clientId: true, revokedAt: true, User: credentialUserSelect },
-  });
+  if ("expiresAt" in row && row.expiresAt !== null && row.expiresAt.getTime() <= Date.now()) {
+    return false;
+  }
+  if ("clientId" in row && (credential.kind !== "oauth" || row.clientId !== credential.clientId)) {
+    return false;
+  }
   return (
-    !!row &&
-    row.userId === identity.userId &&
-    row.clientId === credential.clientId &&
-    row.revokedAt === null &&
-    !isUserBanned(row.User)
+    !requireAdmin ||
+    (identity.scopes.includes(MCP_ADMIN_SCOPE) &&
+      row.scopes.includes(MCP_ADMIN_SCOPE) &&
+      (await checkAdminAuthority({ user: row.User })).ok)
   );
 }

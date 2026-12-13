@@ -14,11 +14,11 @@ Admins cannot read another user's packages, conversations, summary overrides, ke
 
 ## Ownership rules
 
-Queries scope packages, proposals, credentials, conversations, runs and turns to the acting user. Foreign IDs return NOT_FOUND. MCP identity comes from its credential, never a tool argument. API tokens authorize MCP tools only, never browser procedures or admin functions.
+Queries scope packages, proposals, credentials, conversations, runs and turns to the acting user. Foreign IDs return NOT_FOUND. MCP identity comes from its credential, never a tool argument. MCP credentials authorize only scoped tools on `/mcp`. An explicit `mcp:admin` scope and the owner’s current administrator authority are both required for MCP catalog and operations tools.
 
 A banned user (permanent, or a temporary ban that has not lapsed) has no access: every authenticated procedure refuses the session (`checkSessionAccess` in `packages/api/src/index.ts`, which `checkAdminAuthority` also starts with) with UNAUTHORIZED, or NOT_FOUND on the 404-hidden admin procedures, including a session issued before the ban, and MCP credentials of a banned user are refused. Session cookie caching is disabled, so each session read resolves the current database row. Every supported ban path also deletes the user's sessions (`users.archive` and account removal; the parallel admin-plugin access writes are blocked at the HTTP gate), so the next session read refuses them, including requests carrying their old session cookie. Better-Auth's own routes (`/api/auth/*`: profile update, 2FA, OAuth consent and continue, and the rest) refuse a banned user's surviving session with 401, except sign-out, and delete that user's sessions (`bannedSessionGuard`, `packages/auth/src/banned-session-guard.ts`), on the next request; a failed session lookup there fails the request instead of passing it. Open live subscriptions (`conversations.watch`, `conversations.activity`) are closed with UNAUTHORIZED when the ban is announced, without delivering anything they had buffered (`packages/api/src/lib/live-streams.ts`), and each new one re-reads the ban state from the database when it opens, so stream admission independently enforces the ban. A ban written straight to the database announces nothing: it reaches streams that open afterwards, not ones already open. An MCP request in flight (a streamed `query_dependency`, a parked `get_query_result`) is aborted and its response ended when the ban is announced (`createMcpRequestHandler`), and every announced ban stops the user's runs.
 
-Public HTTPS repository clones, checkouts and generated overviews can be shared through each user's own packages. Private SSH repositories are owner-isolated even when URLs match. A user's edited overview is private. MCP proposal and auto-approval flags further restrict each credential; human account, credential and SSH management remain web actions.
+Public HTTPS repository clones, checkouts and generated overviews can be shared through each user's own packages. Private SSH repositories are owner-isolated even when URLs match. A user's edited overview is private. MCP scopes and proposal and auto-approval flags restrict each credential; human account, credential and SSH management remain web actions.
 
 ## Access matrix
 
@@ -56,9 +56,9 @@ Public HTTPS repository clones, checkouts and generated overviews can be shared 
 | Remove a known host | implemented | none | own | own | `knownHosts.delete` |  |
 | View the built-in (pinned) host keys | implemented | none | read | read | `knownHosts.pinned` |  |
 | List own MCP API tokens | implemented | none | own | own | `mcpTokens.list` | Includes bounded current UTC month spend per listed token from `usage_ledger`. |
-| Create an MCP API token | implemented | none | own | own | `mcpTokens.create` | Plaintext shown once; only a digest is stored. |
+| Create an MCP API token | implemented | none | own | own | `mcpTokens.create` | Plaintext shown once; only a digest is stored. Only an active admin can mint `mcp:admin`. |
 | Change an MCP token's flags (propose, auto-approve) | implemented | none | own | own | `mcpTokens.update` |  |
-| Regenerate an MCP API token (new secret, same name, flags and expiry; the old one is revoked at once) | implemented | none | own | own | `mcpTokens.regenerate` | Plaintext shown once; audited in the server log. |
+| Regenerate an MCP API token (new secret, same name, scopes, flags and expiry; the old one is revoked at once) | implemented | none | own | own | `mcpTokens.regenerate` | Plaintext shown once; audited in the server log. |
 | Revoke an MCP API token | implemented | none | own | own | `mcpTokens.revoke` |  |
 | List own OAuth MCP connections | implemented | none | own | own | `mcpConnections.list` | Includes bounded current UTC month spend per listed grant from `usage_ledger`. |
 | Change an OAuth connection's flags | implemented | none | own | own | `mcpConnections.update` |  |
@@ -80,10 +80,15 @@ Public HTTPS repository clones, checkouts and generated overviews can be shared 
 | Read the conversation retention period | implemented | none | read | read | `conversations.retention` |  |
 | Read own UTC monthly and daily question spend | implemented | none | own | own | `conversations.spendSummary` | Durable aggregates from `usage_ledger` scoped to the caller (`MAIN` + `HELPER` runs; excludes shared `SUMMARY` runs); survives conversation deletion. |
 | Automatic deletion of inactive conversations | implemented | none | none | none | — |  |
-| List own dependencies over MCP | implemented | none | own | own | — |  |
-| Ask a dependency question over MCP | implemented | none | own | own | — |  |
-| Propose a package over MCP | implemented | none | own | own | — |  |
-| Approve an MCP OAuth connection (consent page) | implemented | none | own | own | — |  |
+| List own dependencies over MCP | implemented | none | own | own | — | `mcp:read` |
+| Ask a dependency question or retrieve its result over MCP | implemented | none | own | own | — | `mcp:read` |
+| Propose a package or inspect its proposal over MCP | implemented | none | own | own | — | `mcp:propose` and the proposal flag |
+| Approve an MCP OAuth connection (consent page) | implemented | none | own | own | — | Only active admins can approve `mcp:admin`, and the client must explicitly request it. Legacy `mcp` grants read and propose only. |
+| Manage own packages, package refs, and proposals over MCP | implemented | none | none | own | — | Explicit `mcp:admin` and the owner's live admin authority. Existing owned SSH keys can be attached to SSH packages. |
+| Refresh the cache behind an own package over MCP | implemented | none | none | own | — | `mcp:admin`. Uses the same refresh budget as the web procedure. |
+| List own SSH key metadata and recent runs over MCP | implemented | none | none | own | — | `mcp:admin`. Keys expose only ID, name, fingerprint, and creation time. |
+| List and delete repository caches over MCP | implemented | none | none | full | — | `mcp:admin`. Matches Admin → Storage authority. |
+| Read instance-wide usage totals and repository sync job status over MCP | implemented | none | none | full | — | `mcp:admin`. Returns aggregate totals and job status metadata. |
 | Register an MCP OAuth client (dynamic registration) | implemented | yes | yes | yes | — |  |
 | Admin dashboard and user management | implemented | none | none | full | `users.list` | Administrative user management; no impersonation or credential access. |
 | Send a user a one-time set-password link | implemented | none | none | full | `users.passwordLink` | Single use, bound to the user, 7-day expiry, supersedes earlier links; refused for admins (demote first), archived and SSO-only accounts; audited. With SMTP it is emailed only to the user, and a failed send revokes it and returns an error, never the link; without SMTP the admin receives it once to pass on. |

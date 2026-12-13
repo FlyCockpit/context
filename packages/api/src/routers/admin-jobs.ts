@@ -44,28 +44,28 @@ function serializeJob(row: JobRow) {
   };
 }
 
+export const listAdminJobsInput = cursorPageInput.extend({
+  status: z.enum(["queued", "running", "succeeded", "failed"]).optional(),
+  type: shortText.optional(),
+});
+
+export async function listAdminJobs(input: z.output<typeof listAdminJobsInput>) {
+  const where: Prisma.BackgroundJobWhereInput = {
+    ...(input.status ? { status: input.status } : {}),
+    ...(input.type ? { type: input.type } : {}),
+  };
+  const rows = await prisma.backgroundJob.findMany({
+    where: withCursor(where, "createdAt", input.cursor, "desc"),
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: pageTake(input.limit),
+    select: jobSelect,
+  });
+  const page = cursorPage(rows, input.limit, "createdAt");
+  return { items: page.items.map(serializeJob), nextCursor: page.nextCursor };
+}
+
 export const adminJobsRouter = {
-  list: adminOr404Procedure
-    .input(
-      cursorPageInput.extend({
-        status: z.enum(["queued", "running", "succeeded", "failed"]).optional(),
-        type: shortText.optional(),
-      }),
-    )
-    .handler(async ({ input }) => {
-      const where: Prisma.BackgroundJobWhereInput = {
-        ...(input.status ? { status: input.status } : {}),
-        ...(input.type ? { type: input.type } : {}),
-      };
-      const rows = await prisma.backgroundJob.findMany({
-        where: withCursor(where, "createdAt", input.cursor, "desc"),
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: pageTake(input.limit),
-        select: jobSelect,
-      });
-      const page = cursorPage(rows, input.limit, "createdAt");
-      return { items: page.items.map(serializeJob), nextCursor: page.nextCursor };
-    }),
+  list: adminOr404Procedure.input(listAdminJobsInput).handler(({ input }) => listAdminJobs(input)),
 
   /** Put a failed job back in the queue with a fresh attempt budget. */
   retry: adminOr404Procedure.input(z.object({ id: entityId })).handler(async ({ input }) => {

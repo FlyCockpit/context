@@ -7,6 +7,9 @@
     ".": {
       "default": "./src/index.ts"
     },
+    "./mcp-admin": {
+      "default": "./src/mcp-admin.ts"
+    },
     "./context": {
       "default": "./src/context.ts"
     },
@@ -33,9 +36,6 @@
     },
     "./lib/conversation-retention": {
       "default": "./src/lib/conversation-retention.ts"
-    },
-    "./lib/two-factor-policy": {
-      "default": "./src/lib/two-factor-policy.ts"
     },
     "./lib/rate-limit-families": {
       "default": "./src/lib/rate-limit-families.ts"

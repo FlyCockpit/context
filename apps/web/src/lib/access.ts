@@ -45,21 +45,6 @@ export function normalizeFlags(flags: ConnectionFlags): ConnectionFlags {
   return { allowPropose: flags.allowPropose, autoApprove: flags.allowPropose && flags.autoApprove };
 }
 
-export type ConsentCapability = "list" | "ask" | "propose" | "autoAdd";
-
-/**
- * What the agent can do, derived from the flags the person is choosing so the
- * list never claims less than the grant allows: with auto-approve on, its
- * proposals become packages with no human review.
- */
-export function consentCapabilities(flags: ConnectionFlags): ConsentCapability[] {
-  const { allowPropose, autoApprove } = normalizeFlags(flags);
-  const items: ConsentCapability[] = ["list", "ask"];
-  if (autoApprove) items.push("autoAdd");
-  else if (allowPropose) items.push("propose");
-  return items;
-}
-
 /** Shell-quote one argument for a POSIX shell (single quotes unless it is plainly safe). */
 function shellArg(value: string): string {
   return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;

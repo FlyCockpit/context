@@ -4,7 +4,7 @@ import { isAdminRole } from "./roles";
  * The shared, dependency-free core of the forced-2FA policy.
  *
  * Both enforcement sides import from here so they cannot drift:
- *  - server: `packages/api/src/lib/two-factor-policy.ts` (adds the DB read +
+ *  - server: `packages/auth/src/server-two-factor-policy.ts` (adds the DB read +
  *    TTL cache, and is what `requireAdmin` / `requireRequiredTwoFactor` /
  *    `requireVerifiedAdminSession` consult).
  *  - client: `apps/web/src/utils/two-factor-policy.ts` (adds the

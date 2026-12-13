@@ -5,6 +5,7 @@ import { jwt } from "better-auth/plugins";
 import {
   canonicalMcpResource,
   MCP_ACCESS_TOKEN_LIFETIME_SECONDS,
+  MCP_ADMIN_SCOPE,
   MCP_CLIENT_REGISTRATION_DEFAULT_SCOPES,
   MCP_METADATA_PROFILE,
   MCP_REFRESH_INACTIVITY_LIFETIME_SECONDS,
@@ -25,7 +26,7 @@ import { createMcpPostLoginOptions, issueMcpGrantClaims } from "./mcp-grant";
  *   option exists for exactly this composition with an OAuth provider.
  * - `mcp()` IS the OAuth provider (never compose a separate
  *   `oauthProvider()`), so every provider option is passed flat here.
- * - `mcpConsentFlags()` records the consent page's two flags on the grant.
+ * - `mcpConsentFlags()` records the consent page's scopes and proposal flags on the grant.
  * - `cimd()` resolves Client ID Metadata Document clients through the
  *   hardened Node transport (resolve-once DNS, public-address checks,
  *   connection pinning, size and time limits, no redirects).
@@ -54,7 +55,7 @@ export function resolveMcpPlugins({ baseUrl, secret }: { baseUrl: string; secret
       allowPublicClientPrelogin: true,
       scopes: [...MCP_SCOPES],
       clientRegistrationDefaultScopes: [...MCP_CLIENT_REGISTRATION_DEFAULT_SCOPES],
-      clientRegistrationAllowedScopes: [],
+      clientRegistrationAllowedScopes: [MCP_ADMIN_SCOPE],
       // PKCE for every registered client, public or confidential.
       clientRegistrationRequirePKCE: true,
       // RFC 7591 dynamic registration, unauthenticated (MCP clients register
@@ -86,6 +87,7 @@ export function resolveMcpPlugins({ baseUrl, secret }: { baseUrl: string; secret
         {
           claims: {
             accessToken: (input: {
+              scopes: string[];
               grantType?: string | undefined;
               user?: { id?: string | undefined } | null;
               client: { clientId: string };
@@ -94,6 +96,7 @@ export function resolveMcpPlugins({ baseUrl, secret }: { baseUrl: string; secret
             }) =>
               issueMcpGrantClaims({
                 grantType: input.grantType,
+                scopes: input.scopes,
                 userId: input.user?.id,
                 clientId: input.client.clientId,
                 referenceId: input.referenceId,

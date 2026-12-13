@@ -1,17 +1,19 @@
+import prisma, { type Prisma } from "@cockpit-context/db";
+
+import { isAdminRole } from "./roles";
 import {
   FORCE_2FA_SETTING_KEYS,
   forcedTwoFactorSettingKeyForRole,
   isForcedTwoFactorEnabled,
   isTwoFactorRequirementSatisfied,
   type TwoFactorPolicyUser,
-} from "@cockpit-context/auth/two-factor-policy";
-import prisma from "@cockpit-context/db";
+} from "./two-factor-policy";
 
 // The keys, the absent-row defaults, and the grace window live in
 // `@cockpit-context/auth/two-factor-policy` so the browser mirror
 // (`apps/web/src/utils/two-factor-policy.ts`) reads the same literals. This
 // module adds only the database read and its cache.
-export { FORCE_2FA_SETTING_KEYS } from "@cockpit-context/auth/two-factor-policy";
+export { FORCE_2FA_SETTING_KEYS } from "./two-factor-policy";
 
 // In-process TTL cache for the force-2FA settings. `requireAdmin` /
 // `requireRequiredTwoFactor` consult this on nearly every protected call, so
@@ -25,13 +27,15 @@ let cacheGeneration = 0;
 
 let forceTwoFactorCache: { byKey: Map<string, string>; expiresAt: number } | null = null;
 
-async function loadForceTwoFactorSettings(): Promise<Map<string, string>> {
+async function loadForceTwoFactorSettings(
+  db: Prisma.TransactionClient,
+): Promise<Map<string, string>> {
   const now = Date.now();
   if (forceTwoFactorCache && forceTwoFactorCache.expiresAt > now) {
     return forceTwoFactorCache.byKey;
   }
   const generation = cacheGeneration;
-  const settings = await prisma.appSetting.findMany({
+  const settings = await db.appSetting.findMany({
     where: {
       key: {
         in: [...FORCE_2FA_SETTING_KEYS],
@@ -41,7 +45,7 @@ async function loadForceTwoFactorSettings(): Promise<Map<string, string>> {
     // pagination:audited — bounded by the compile-time settings key list
     take: FORCE_2FA_SETTING_KEYS.length,
   });
-  if (generation !== cacheGeneration) return loadForceTwoFactorSettings();
+  if (generation !== cacheGeneration) return loadForceTwoFactorSettings(db);
   const byKey = new Map(settings.map((setting) => [setting.key, setting.value]));
   forceTwoFactorCache = { byKey, expiresAt: now + FORCE_2FA_CACHE_TTL_MS };
   return byKey;
@@ -57,9 +61,12 @@ export function invalidateForceTwoFactorSettingsCache(): void {
  * Is forced 2FA on for this role? An absent AppSetting row resolves to
  * `FORCE_2FA_DEFAULTS` — which means **on** for internal (admin) users.
  */
-export async function isForcedTwoFactorEnabledForRole(role: unknown): Promise<boolean> {
+export async function isForcedTwoFactorEnabledForRole(
+  role: unknown,
+  db: Prisma.TransactionClient = prisma,
+): Promise<boolean> {
   const targetKey = forcedTwoFactorSettingKeyForRole(role);
-  const byKey = await loadForceTwoFactorSettings();
+  const byKey = await loadForceTwoFactorSettings(db);
 
   return isForcedTwoFactorEnabled(targetKey, byKey.get(targetKey));
 }
@@ -72,8 +79,20 @@ export async function isForcedTwoFactorEnabledForRole(role: unknown): Promise<bo
  */
 export async function isTwoFactorPolicySatisfied(
   user: TwoFactorPolicyUser & { role?: unknown },
+  db: Prisma.TransactionClient = prisma,
 ): Promise<boolean> {
   if (user.twoFactorEnabled) return true;
-  const forced = await isForcedTwoFactorEnabledForRole(user.role);
+  const forced = await isForcedTwoFactorEnabledForRole(user.role, db);
   return isTwoFactorRequirementSatisfied(user, forced);
+}
+
+/** Shared checks after the caller has verified a live session or credential and ban status. */
+export async function adminUserFailure(
+  user: TwoFactorPolicyUser & { role?: unknown; emailVerified: boolean },
+  db: Prisma.TransactionClient = prisma,
+): Promise<"unverified" | "not-admin" | "two-factor" | null> {
+  if (!user.emailVerified) return "unverified";
+  if (!isAdminRole(user.role)) return "not-admin";
+  if (!(await isTwoFactorPolicySatisfied(user, db))) return "two-factor";
+  return null;
 }

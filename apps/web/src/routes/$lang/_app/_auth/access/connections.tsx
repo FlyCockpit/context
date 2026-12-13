@@ -24,7 +24,7 @@ import {
   CredentialStatePill,
   RowIcon,
 } from "@/components/access/access-section";
-import { FlagSwitches } from "@/components/access/flag-switches";
+import { FlagSwitches, McpScopeSummary } from "@/components/access/flag-switches";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { InlineRetry } from "@/components/inline-retry";
@@ -281,15 +281,17 @@ function ConnectionRow({
             {connection.clientId}
           </p>
         ) : null}
+        <McpScopeSummary scopes={connection.scopes} />
         <CredentialDates createdAt={connection.createdAt} lastUsedAt={connection.lastUsedAt} />
         <CredentialMonthSpend spend={connection.monthSpend} />
-        <FlagSwitches
-          variant="row"
-          subject={label}
-          value={shown}
-          disabled={!active || update.isPending}
-          onChange={(next) => update.mutate({ id: connection.id, ...next })}
-        />
+        {connection.scopes.includes("mcp:propose") ? (
+          <FlagSwitches
+            subject={label}
+            value={shown}
+            disabled={!active || update.isPending}
+            onChange={(next) => update.mutate({ id: connection.id, ...next })}
+          />
+        ) : null}
       </div>
       {active ? (
         <Button

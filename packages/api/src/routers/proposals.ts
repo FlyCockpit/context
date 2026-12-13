@@ -70,44 +70,147 @@ function serializeProposal(row: ProposalRow) {
   };
 }
 
-function ownerOf(context: { session: { user: { id: string } } }) {
-  return { field: "ownerId", id: context.session.user.id };
-}
-
 function notPending() {
   return reasonError("CONFLICT", "PROPOSAL_DECIDED", "That proposal was already decided.");
 }
 
+export const listProposalsInput = cursorPageInput.extend({
+  /** `pending` first in the UI, then `decided` (approved and rejected) as history. */
+  status: z.enum(["pending", "decided"]).default("pending"),
+});
+
+export async function listProposals(input: z.output<typeof listProposalsInput>, ownerId: string) {
+  const where: Prisma.PackageProposalWhereInput =
+    input.status === "pending"
+      ? { ownerId, status: "PENDING" }
+      : { ownerId, status: { in: ["APPROVED", "REJECTED"] } };
+  const [rows, pendingCount] = await Promise.all([
+    prisma.packageProposal.findMany({
+      where: withCursor(where, "createdAt", input.cursor, "desc"),
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: pageTake(input.limit),
+      select: proposalSelect,
+    }),
+    prisma.packageProposal.count({ where: { ownerId, status: "PENDING" } }),
+  ]);
+  const page = cursorPage(rows, input.limit, "createdAt");
+  return {
+    items: page.items.map(serializeProposal),
+    nextCursor: page.nextCursor,
+    pendingCount,
+  };
+}
+
+export const approveProposalInput = z.object({
+  id: entityId,
+  displayName: shortText.optional(),
+  gitUrl: gitUrlSchema.optional(),
+  sshKeyId: entityId.nullish(),
+  oneTimeKey: pastedSshKeySchema.optional(),
+  subdirectory: subdirectorySchema.nullish(),
+  tagPattern: tagPatternSchema.nullish(),
+  defaultRef: refSchema.nullish(),
+  notes: longText.nullish(),
+});
+
+export async function approveProposal(
+  input: z.output<typeof approveProposalInput>,
+  ownerId: string,
+) {
+  const proposal = await findOwnedOrThrow({
+    find: (args) => prisma.packageProposal.findFirst(args),
+    args: { where: { id: input.id }, select: proposalSelect },
+    owner: { field: "ownerId", id: ownerId },
+    notFound: "Proposal not found.",
+  });
+  if (proposal.status !== "PENDING") throw notPending();
+
+  const existing = await prisma.package.findFirst({
+    where: { ownerId, identifier: proposal.identifier },
+    select: { id: true },
+  });
+  if (existing) {
+    const { count } = await prisma.packageProposal.updateMany({
+      where: { id: proposal.id, ownerId, status: "PENDING" },
+      data: { status: "APPROVED", decidedAt: new Date(), packageId: existing.id },
+    });
+    if (count === 0) throw notPending();
+    return { created: false, packageId: existing.id, package: null };
+  }
+
+  const gitUrl = input.gitUrl ?? proposal.gitUrl;
+  if (!gitUrl) {
+    throw reasonError("BAD_REQUEST", "GIT_URL_REQUIRED", "Add a git URL before approving.");
+  }
+  // Network I/O (DNS) stays outside the transaction, and is budgeted
+  // like packages.create (the same rl:packages-write bucket).
+  await consumePackageWriteBudget(`user:${ownerId}`);
+  const source = await preparePackageSource(ownerId, {
+    gitUrl,
+    sshKeyId: input.sshKeyId ?? null,
+    oneTimeKey: input.oneTimeKey,
+  });
+  const pkg = await prisma
+    .$transaction(async (tx) => {
+      // Claim the proposal first: a concurrent approve or reject loses here
+      // and creates nothing.
+      const { count } = await tx.packageProposal.updateMany({
+        where: { id: proposal.id, ownerId, status: "PENDING" },
+        data: { status: "APPROVED", decidedAt: new Date() },
+      });
+      if (count === 0) throw notPending();
+      const created = await insertPackage(tx, ownerId, {
+        ecosystem: fromStoredEcosystem(proposal.ecosystem),
+        name: proposal.name,
+        displayName: input.displayName ?? proposal.displayName ?? undefined,
+        ...source,
+        subdirectory: input.subdirectory === undefined ? proposal.subdirectory : input.subdirectory,
+        tagPattern: input.tagPattern,
+        defaultRef: input.defaultRef,
+        notes: input.notes,
+      });
+      await tx.packageProposal.updateMany({
+        where: { id: proposal.id, ownerId },
+        data: { packageId: created.id },
+      });
+      return created;
+    })
+    .catch(async (error: unknown) => {
+      await discardPreparedSnapshot(source);
+      throw error;
+    });
+  // A one-time key's clone runs in the background from here; the package
+  // shows its progress (docs/deploy.md).
+  await startPreparedSnapshot(source);
+  return { created: true, packageId: pkg.id, package: serializePackage(pkg) };
+}
+
+export const rejectProposalInput = z.object({ id: entityId, reason: longText.optional() });
+
+export async function rejectProposal(input: z.output<typeof rejectProposalInput>, ownerId: string) {
+  const proposal = await findOwnedOrThrow({
+    find: (args) => prisma.packageProposal.findFirst(args),
+    args: { where: { id: input.id }, select: { id: true, status: true } },
+    owner: { field: "ownerId", id: ownerId },
+    notFound: "Proposal not found.",
+  });
+  if (proposal.status !== "PENDING") throw notPending();
+  const { count } = await prisma.packageProposal.updateMany({
+    where: { id: proposal.id, ownerId, status: "PENDING" },
+    data: {
+      status: "REJECTED",
+      decidedAt: new Date(),
+      rejectionReason: input.reason ?? null,
+    },
+  });
+  if (count === 0) throw notPending();
+  return { ok: true as const };
+}
+
 export const proposalsRouter = {
   list: protectedProcedure
-    .input(
-      cursorPageInput.extend({
-        /** `pending` first in the UI, then `decided` (approved and rejected) as history. */
-        status: z.enum(["pending", "decided"]).default("pending"),
-      }),
-    )
-    .handler(async ({ input, context }) => {
-      const ownerId = context.session.user.id;
-      const where: Prisma.PackageProposalWhereInput =
-        input.status === "pending"
-          ? { ownerId, status: "PENDING" }
-          : { ownerId, status: { in: ["APPROVED", "REJECTED"] } };
-      const [rows, pendingCount] = await Promise.all([
-        prisma.packageProposal.findMany({
-          where: withCursor(where, "createdAt", input.cursor, "desc"),
-          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-          take: pageTake(input.limit),
-          select: proposalSelect,
-        }),
-        prisma.packageProposal.count({ where: { ownerId, status: "PENDING" } }),
-      ]);
-      const page = cursorPage(rows, input.limit, "createdAt");
-      return {
-        items: page.items.map(serializeProposal),
-        nextCursor: page.nextCursor,
-        pendingCount,
-      };
-    }),
+    .input(listProposalsInput)
+    .handler(({ input, context }) => listProposals(input, context.session.user.id)),
 
   /**
    * Approve a pending proposal, creating the package from the proposal's
@@ -116,110 +219,10 @@ export const proposalsRouter = {
    * nothing is created (`created: false`).
    */
   approve: protectedProcedure
-    .input(
-      z.object({
-        id: entityId,
-        displayName: shortText.optional(),
-        gitUrl: gitUrlSchema.optional(),
-        sshKeyId: entityId.nullish(),
-        oneTimeKey: pastedSshKeySchema.optional(),
-        subdirectory: subdirectorySchema.nullish(),
-        tagPattern: tagPatternSchema.nullish(),
-        defaultRef: refSchema.nullish(),
-        notes: longText.nullish(),
-      }),
-    )
-    .handler(async ({ input, context }) => {
-      const ownerId = context.session.user.id;
-      const proposal = await findOwnedOrThrow({
-        find: (args) => prisma.packageProposal.findFirst(args),
-        args: { where: { id: input.id }, select: proposalSelect },
-        owner: ownerOf(context),
-        notFound: "Proposal not found.",
-      });
-      if (proposal.status !== "PENDING") throw notPending();
-
-      const existing = await prisma.package.findFirst({
-        where: { ownerId, identifier: proposal.identifier },
-        select: { id: true },
-      });
-      if (existing) {
-        const { count } = await prisma.packageProposal.updateMany({
-          where: { id: proposal.id, ownerId, status: "PENDING" },
-          data: { status: "APPROVED", decidedAt: new Date(), packageId: existing.id },
-        });
-        if (count === 0) throw notPending();
-        return { created: false, packageId: existing.id, package: null };
-      }
-
-      const gitUrl = input.gitUrl ?? proposal.gitUrl;
-      if (!gitUrl) {
-        throw reasonError("BAD_REQUEST", "GIT_URL_REQUIRED", "Add a git URL before approving.");
-      }
-      // Network I/O (DNS) stays outside the transaction, and is budgeted
-      // like packages.create (the same rl:packages-write bucket).
-      await consumePackageWriteBudget(`user:${ownerId}`);
-      const source = await preparePackageSource(ownerId, {
-        gitUrl,
-        sshKeyId: input.sshKeyId ?? null,
-        oneTimeKey: input.oneTimeKey,
-      });
-      const pkg = await prisma
-        .$transaction(async (tx) => {
-          // Claim the proposal first: a concurrent approve or reject loses here
-          // and creates nothing.
-          const { count } = await tx.packageProposal.updateMany({
-            where: { id: proposal.id, ownerId, status: "PENDING" },
-            data: { status: "APPROVED", decidedAt: new Date() },
-          });
-          if (count === 0) throw notPending();
-          const created = await insertPackage(tx, ownerId, {
-            ecosystem: fromStoredEcosystem(proposal.ecosystem),
-            name: proposal.name,
-            displayName: input.displayName ?? proposal.displayName ?? undefined,
-            ...source,
-            subdirectory:
-              input.subdirectory === undefined ? proposal.subdirectory : input.subdirectory,
-            tagPattern: input.tagPattern,
-            defaultRef: input.defaultRef,
-            notes: input.notes,
-          });
-          await tx.packageProposal.updateMany({
-            where: { id: proposal.id, ownerId },
-            data: { packageId: created.id },
-          });
-          return created;
-        })
-        .catch(async (error: unknown) => {
-          await discardPreparedSnapshot(source);
-          throw error;
-        });
-      // A one-time key's clone runs in the background from here; the package
-      // shows its progress (docs/deploy.md).
-      await startPreparedSnapshot(source);
-      return { created: true, packageId: pkg.id, package: serializePackage(pkg) };
-    }),
+    .input(approveProposalInput)
+    .handler(({ input, context }) => approveProposal(input, context.session.user.id)),
 
   reject: protectedProcedure
-    .input(z.object({ id: entityId, reason: longText.optional() }))
-    .handler(async ({ input, context }) => {
-      const ownerId = context.session.user.id;
-      const proposal = await findOwnedOrThrow({
-        find: (args) => prisma.packageProposal.findFirst(args),
-        args: { where: { id: input.id }, select: { id: true, status: true } },
-        owner: ownerOf(context),
-        notFound: "Proposal not found.",
-      });
-      if (proposal.status !== "PENDING") throw notPending();
-      const { count } = await prisma.packageProposal.updateMany({
-        where: { id: proposal.id, ownerId, status: "PENDING" },
-        data: {
-          status: "REJECTED",
-          decidedAt: new Date(),
-          rejectionReason: input.reason ?? null,
-        },
-      });
-      if (count === 0) throw notPending();
-      return { ok: true as const };
-    }),
+    .input(rejectProposalInput)
+    .handler(({ input, context }) => rejectProposal(input, context.session.user.id)),
 };

@@ -161,6 +161,40 @@ async function ownedPackageForCheckout(
   });
 }
 
+export const refreshRepositoryInput = z.object({ packageId: entityId });
+
+export async function refreshRepository(
+  input: z.output<typeof refreshRepositoryInput>,
+  ownerId: string,
+) {
+  const pkg = await findOwnedOrThrow({
+    find: (args) => prisma.package.findFirst(args),
+    args: {
+      where: { id: input.packageId },
+      select: { id: true, repositoryId: true, isSnapshot: true },
+    },
+    owner: { field: "ownerId", id: ownerId },
+    notFound: "Package not found.",
+  });
+  if (pkg.isSnapshot)
+    throw reasonError(
+      "BAD_REQUEST",
+      "PACKAGE_SNAPSHOT_REF_MISSING",
+      "Update this snapshot with your SSH key.",
+    );
+  // Never cloned (or pruned): the next question clones it fresh, which
+  // is already the latest default branch.
+  if (!pkg.repositoryId) return { queued: false as const, reason: "not_cloned" as const };
+  await consumeRefreshBudget(`user:${ownerId}`);
+  const slot = slotStart(Date.now(), MINUTE);
+  const { id: jobId } = await enqueueJob(
+    fetchRepositoryJob,
+    { repositoryId: pkg.repositoryId, mode: "default" },
+    { dedupeKey: `repository.fetch:${pkg.repositoryId}:manual:${slot}` },
+  );
+  return { queued: true as const, reason: null, jobId };
+}
+
 export const repositoriesRouter = {
   listCheckouts: protectedProcedure
     .input(cursorPageInput.extend({ packageId: entityId }))
@@ -195,35 +229,8 @@ export const repositoriesRouter = {
 
   /** Queue a `git fetch` of the package's repository (default branches). */
   refresh: protectedProcedure
-    .input(z.object({ packageId: entityId }))
-    .handler(async ({ input, context }) => {
-      const pkg = await findOwnedOrThrow({
-        find: (args) => prisma.package.findFirst(args),
-        args: {
-          where: { id: input.packageId },
-          select: { id: true, repositoryId: true, isSnapshot: true },
-        },
-        owner: ownerOf(context),
-        notFound: "Package not found.",
-      });
-      if (pkg.isSnapshot)
-        throw reasonError(
-          "BAD_REQUEST",
-          "PACKAGE_SNAPSHOT_REF_MISSING",
-          "Update this snapshot with your SSH key.",
-        );
-      // Never cloned (or pruned): the next question clones it fresh, which
-      // is already the latest default branch.
-      if (!pkg.repositoryId) return { queued: false as const, reason: "not_cloned" as const };
-      await consumeRefreshBudget(`user:${context.session.user.id}`);
-      const slot = slotStart(Date.now(), MINUTE);
-      await enqueueJob(
-        fetchRepositoryJob,
-        { repositoryId: pkg.repositoryId, mode: "default" },
-        { dedupeKey: `repository.fetch:${pkg.repositoryId}:manual:${slot}` },
-      );
-      return { queued: true as const, reason: null };
-    }),
+    .input(refreshRepositoryInput)
+    .handler(({ input, context }) => refreshRepository(input, context.session.user.id)),
 
   /** Remove a checkout's worktree. Refused while a run reads it (CONFLICT / CHECKOUT_LEASED). */
   deleteCheckout: protectedProcedure

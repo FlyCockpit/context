@@ -93,28 +93,59 @@ function serializeRepository(row: RepositoryRow) {
   };
 }
 
+export const listAdminStorageInput = cursorPageInput;
+
+export async function listAdminStorage(input: z.output<typeof listAdminStorageInput>) {
+  const now = new Date();
+  const [rows, totalBytes, snapshots] = await Promise.all([
+    prisma.repository.findMany({
+      where: withCursor({}, "createdAt", input.cursor, "desc"),
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: pageTake(input.limit),
+      select: repositorySelect(now),
+    }),
+    totalStorageBytes(),
+    prisma.repository.aggregate({ where: { isSnapshot: true }, _sum: { diskBytes: true } }),
+  ]);
+  const page = cursorPage(rows, input.limit, "createdAt");
+  return {
+    items: page.items.map(serializeRepository),
+    nextCursor: page.nextCursor,
+    totalBytes: Number(totalBytes),
+    capBytes: Number(maxStorageBytes()),
+    snapshotBytes: Number(snapshots._sum.diskBytes ?? 0n),
+  };
+}
+
+export const deleteAdminStorageInput = z.object({
+  kind: z.enum(["checkout", "repository"]),
+  id: entityId,
+  force: z.boolean().default(false),
+});
+
+export async function deleteAdminStorage(
+  input: z.output<typeof deleteAdminStorageInput>,
+  repositoryOptions?: Pick<
+    NonNullable<Parameters<typeof deleteRepository>[1]>,
+    "signal" | "authorize"
+  >,
+) {
+  const { freedBytes } = await withDomainErrors(() =>
+    input.kind === "checkout"
+      ? deleteCheckout(input.id, { force: input.force, lockWaitMs: REQUEST_LOCK_WAIT_MS })
+      : deleteRepository(input.id, {
+          ...repositoryOptions,
+          force: input.force,
+          lockWaitMs: REQUEST_LOCK_WAIT_MS,
+        }),
+  );
+  return { freedBytes: Number(freedBytes) };
+}
+
 export const adminStorageRouter = {
-  list: adminOr404Procedure.input(cursorPageInput).handler(async ({ input }) => {
-    const now = new Date();
-    const [rows, totalBytes, snapshots] = await Promise.all([
-      prisma.repository.findMany({
-        where: withCursor({}, "createdAt", input.cursor, "desc"),
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: pageTake(input.limit),
-        select: repositorySelect(now),
-      }),
-      totalStorageBytes(),
-      prisma.repository.aggregate({ where: { isSnapshot: true }, _sum: { diskBytes: true } }),
-    ]);
-    const page = cursorPage(rows, input.limit, "createdAt");
-    return {
-      items: page.items.map(serializeRepository),
-      nextCursor: page.nextCursor,
-      totalBytes: Number(totalBytes),
-      capBytes: Number(maxStorageBytes()),
-      snapshotBytes: Number(snapshots._sum.diskBytes ?? 0n),
-    };
-  }),
+  list: adminOr404Procedure
+    .input(listAdminStorageInput)
+    .handler(({ input }) => listAdminStorage(input)),
 
   /**
    * Delete a checkout or a whole clone. A leased one is refused
@@ -122,21 +153,8 @@ export const adminStorageRouter = {
    * the run reading it (that run then ends `failed` / `checkout-failed`).
    */
   delete: adminOr404Procedure
-    .input(
-      z.object({
-        kind: z.enum(["checkout", "repository"]),
-        id: entityId,
-        force: z.boolean().default(false),
-      }),
-    )
-    .handler(async ({ input }) => {
-      const { freedBytes } = await withDomainErrors(() =>
-        input.kind === "checkout"
-          ? deleteCheckout(input.id, { force: input.force, lockWaitMs: REQUEST_LOCK_WAIT_MS })
-          : deleteRepository(input.id, { force: input.force, lockWaitMs: REQUEST_LOCK_WAIT_MS }),
-      );
-      return { freedBytes: Number(freedBytes) };
-    }),
+    .input(deleteAdminStorageInput)
+    .handler(({ input }) => deleteAdminStorage(input)),
 
   /** Queue a measuring prune pass now (`storage.prune`, reason `manual`). */
   prune: adminOr404Procedure.handler(async () => {

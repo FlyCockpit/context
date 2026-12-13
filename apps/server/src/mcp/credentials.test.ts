@@ -3,7 +3,7 @@ vi.mock("@cockpit-context/env/shared", () => ({ env: { DATABASE_POOL_MAX: 10 } }
 import { mintMcpAgentToken } from "@cockpit-context/db/mcp-agent-token";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { McpCredentialPrisma } from "./credentials";
+import type { McpCredentialPrisma, McpIdentity } from "./credentials";
 
 // mcp-grant.ts (the claim name) imports the Prisma client.
 vi.mock("@cockpit-context/db", () => ({ default: {} }));
@@ -41,6 +41,7 @@ function tokenRow(minted: ReturnType<typeof mintMcpAgentToken>, overrides = {}) 
     userId: "user-a",
     name: "Claude Code",
     secretDigest: minted.secretDigest,
+    scopes: ["mcp:read", "mcp:propose"],
     allowPropose: true,
     autoApprove: true,
     revokedAt: null,
@@ -87,6 +88,7 @@ describe("resolveAgentToken", () => {
         userId: "user-a",
         credential: { kind: "agent_token", tokenId: "tok-1" },
         label: "Claude Code",
+        scopes: ["mcp:read", "mcp:propose"],
         allowPropose: true,
         autoApprove: true,
       },
@@ -266,6 +268,7 @@ describe("resolveOauthClaims", () => {
     userId: "user-a",
     clientId: "client-1",
     clientName: "Claude Code",
+    scopes: ["mcp:read", "mcp:propose"],
     allowPropose: false,
     autoApprove: false,
     revokedAt: null,
@@ -281,16 +284,48 @@ describe("resolveOauthClaims", () => {
   }
 
   it("resolves verified claims to the grant's user and flags", async () => {
-    const result = await resolve({ sub: "user-a", client_id: "client-1", mcp_grant_id: "grant-1" });
+    const result = await resolve({
+      sub: "user-a",
+      client_id: "client-1",
+      scope: "mcp",
+      mcp_grant_id: "grant-1",
+    });
     expect(result).toEqual({
       ok: true,
       identity: {
         userId: "user-a",
         credential: { kind: "oauth", grantId: "grant-1", clientId: "client-1" },
         label: "Claude Code",
+        scopes: ["mcp:read", "mcp:propose"],
         allowPropose: false,
         autoApprove: false,
       },
+    });
+  });
+
+  it("requires admin on both the OAuth access token and the grant, plus the live role", async () => {
+    const owner = { ...LIVE_USER, role: "admin", emailVerified: true, twoFactorEnabled: true };
+    const signed = { sub: "user-a", client_id: "client-1", mcp_grant_id: "grant-1" };
+    prisma.mcpGrant.findUnique.mockResolvedValue({ ...grant, User: owner });
+    await expect(resolve({ ...signed, scope: "mcp:admin" })).resolves.toMatchObject({
+      identity: { scopes: [] },
+    });
+
+    prisma.mcpGrant.findUnique.mockResolvedValue({
+      ...grant,
+      User: owner,
+      scopes: ["mcp:read", "mcp:admin"],
+    });
+    await expect(resolve({ ...signed, scope: "mcp" })).resolves.toMatchObject({
+      identity: { scopes: ["mcp:read"] },
+    });
+    await expect(resolve({ ...signed, scope: "mcp:admin" })).resolves.toMatchObject({
+      identity: { scopes: ["mcp:admin"] },
+    });
+
+    owner.role = "user";
+    await expect(resolve({ ...signed, scope: "mcp:admin" })).resolves.toMatchObject({
+      identity: { scopes: [] },
     });
   });
 
@@ -301,7 +336,7 @@ describe("resolveOauthClaims", () => {
     });
   });
 
-  const claims = { sub: "user-a", client_id: "client-1", mcp_grant_id: "grant-1" };
+  const claims = { sub: "user-a", client_id: "client-1", scope: "mcp", mcp_grant_id: "grant-1" };
 
   it("stamps a grant never used before", async () => {
     await resolve(claims);
@@ -368,13 +403,28 @@ describe("resolveOauthClaims", () => {
   it("refuses a revoked grant and a grant of another user or client", async () => {
     prisma.mcpGrant.findUnique.mockResolvedValueOnce({ ...grant, revokedAt: NOW });
     expect(
-      await resolve({ sub: "user-a", client_id: "client-1", mcp_grant_id: "grant-1" }),
+      await resolve({
+        sub: "user-a",
+        client_id: "client-1",
+        scope: "mcp",
+        mcp_grant_id: "grant-1",
+      }),
     ).toMatchObject({ ok: false, refusal: "forbidden" });
     expect(
-      await resolve({ sub: "user-b", client_id: "client-1", mcp_grant_id: "grant-1" }),
+      await resolve({
+        sub: "user-b",
+        client_id: "client-1",
+        scope: "mcp",
+        mcp_grant_id: "grant-1",
+      }),
     ).toMatchObject({ ok: false, refusal: "forbidden" });
     expect(
-      await resolve({ sub: "user-a", client_id: "client-2", mcp_grant_id: "grant-1" }),
+      await resolve({
+        sub: "user-a",
+        client_id: "client-2",
+        scope: "mcp",
+        mcp_grant_id: "grant-1",
+      }),
     ).toMatchObject({ ok: false, refusal: "forbidden" });
   });
 });
@@ -387,10 +437,11 @@ describe("credentialKey", () => {
 });
 
 describe("isMcpIdentityLive", () => {
-  const identity = {
+  const identity: McpIdentity = {
     userId: "user-a",
     credential: { kind: "agent_token" as const, tokenId: "tok-1" },
     label: "test",
+    scopes: ["mcp:read", "mcp:propose"],
     allowPropose: true,
     autoApprove: false,
   };

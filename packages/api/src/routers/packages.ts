@@ -95,156 +95,213 @@ function ownerOf(context: { session: { user: { id: string } } }) {
   return { field: "ownerId", id: context.session.user.id };
 }
 
+export const listPackagesInput = cursorPageInput.extend({
+  ecosystem: ecosystemSchema.optional(),
+  search: shortText.optional(),
+});
+
+export async function listPackages(input: z.output<typeof listPackagesInput>, ownerId: string) {
+  const where: Prisma.PackageWhereInput = {
+    ownerId,
+    ...(input.ecosystem ? { ecosystem: toStoredEcosystem(input.ecosystem) } : {}),
+    ...(input.search
+      ? {
+          OR: [
+            { identifier: { contains: input.search, mode: "insensitive" } },
+            { displayName: { contains: input.search, mode: "insensitive" } },
+          ],
+        }
+      : {}),
+  };
+  const rows = await prisma.package.findMany({
+    where: withCursor(where, "createdAt", input.cursor, "desc"),
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: pageTake(input.limit),
+    select: packageListSelect,
+  });
+  const page = cursorPage(rows, input.limit, "createdAt");
+  return {
+    items: page.items.map((row) => ({
+      ...serializePackage(row),
+      ...serializeRecentCheckouts(row),
+    })),
+    nextCursor: page.nextCursor,
+  };
+}
+
+export const getPackageInput = z.object({ id: entityId });
+
+export async function getPackage(input: z.output<typeof getPackageInput>, ownerId: string) {
+  const row = await findOwnedOrThrow({
+    find: (args) => prisma.package.findFirst(args),
+    args: { where: { id: input.id }, select: packageDetailSelect },
+    owner: { field: "ownerId", id: ownerId },
+    notFound: "Package not found.",
+  });
+  return { ...serializePackage(row), ...serializeRecentCheckouts(row), notes: row.notes };
+}
+
+export const createPackageInput = packageFieldsSchema.extend({
+  ecosystem: ecosystemSchema,
+  name: shortText,
+});
+
+export async function createPackage(input: z.output<typeof createPackageInput>, ownerId: string) {
+  normalizeNameOrThrow(input.ecosystem, input.name);
+  await consumePackageWriteBudget(`user:${ownerId}`);
+  const row = await createPackageForOwner(ownerId, input);
+  return serializePackage(row);
+}
+
+export const updatePackageInput = z.object({
+  id: entityId,
+  displayName: shortText.optional(),
+  gitUrl: gitUrlSchema.optional(),
+  sshKeyId: entityId.nullish(),
+  subdirectory: subdirectorySchema.nullish(),
+  tagPattern: tagPatternSchema.nullish(),
+  defaultRef: refSchema.nullish(),
+  notes: longText.nullish(),
+});
+
+export async function updatePackage(input: z.output<typeof updatePackageInput>, ownerId: string) {
+  const current = await findOwnedOrThrow({
+    find: (args) => prisma.package.findFirst(args),
+    args: {
+      where: { id: input.id },
+      select: { id: true, gitUrl: true, sshKeyId: true, isSnapshot: true, repositoryId: true },
+    },
+    owner: { field: "ownerId", id: ownerId },
+    notFound: "Package not found.",
+  });
+  const data: Prisma.PackageUncheckedUpdateManyInput = {};
+  if (input.displayName !== undefined) data.displayName = input.displayName;
+  if (input.subdirectory !== undefined) data.subdirectory = input.subdirectory;
+  if (input.tagPattern !== undefined) data.tagPattern = input.tagPattern;
+  if (input.defaultRef !== undefined) data.defaultRef = input.defaultRef;
+  if (input.notes !== undefined) data.notes = input.notes;
+  if (
+    (input.gitUrl !== undefined && input.gitUrl !== current.gitUrl) ||
+    (input.sshKeyId !== undefined && input.sshKeyId !== current.sshKeyId)
+  ) {
+    await consumePackageWriteBudget(`user:${ownerId}`);
+    const source = await validatePackageSource(ownerId, {
+      gitUrl: input.gitUrl ?? current.gitUrl,
+      sshKeyId: input.sshKeyId === undefined ? current.sshKeyId : input.sshKeyId,
+    });
+    data.gitUrl = source.gitUrl;
+    data.sshKeyId = source.sshKeyId;
+    data.isSnapshot = false;
+    // A different remote (or key) is a different repository row; the
+    // next resolution links the right one.
+    if (source.gitUrl !== current.gitUrl || source.sshKeyId !== current.sshKeyId) {
+      data.repositoryId = null;
+    }
+  }
+  const write = async (
+    db: Prisma.TransactionClient | typeof prisma,
+    repositoryId = current.repositoryId,
+  ) => {
+    const { count } = await db.package.updateMany({ where: { id: current.id, ownerId }, data });
+    if (count === 0) throw reasonError("NOT_FOUND", "PACKAGE_NOT_FOUND", "Package not found.");
+    if (current.isSnapshot && repositoryId && data.isSnapshot === false) {
+      await db.repository.updateMany({
+        where: { id: repositoryId, ownerId, isSnapshot: true },
+        data: {
+          isSnapshot: false,
+          sshKeyId: typeof data.sshKeyId === "string" ? data.sshKeyId : null,
+          snapshotSyncStatus: "NONE",
+          snapshotSyncError: null,
+        },
+      });
+    }
+  };
+  if (current.isSnapshot && data.isSnapshot === false) {
+    // No pasted-key task may go on (or start) for a package that is no
+    // longer a snapshot: serialized with re-keys, on the repository the
+    // package has now (a concurrent re-key may have attached a new one).
+    // A wait past PACKAGE_GATE_WAIT_MS answers CONFLICT / REPOSITORY_BUSY.
+    await withDomainErrors(() =>
+      withSnapshotPackageGate(current.id, async () => {
+        const fresh = await prisma.package.findFirst({
+          where: { id: current.id, ownerId },
+          select: { repositoryId: true },
+        });
+        if (!fresh) throw reasonError("NOT_FOUND", "PACKAGE_NOT_FOUND", "Package not found.");
+        await withSnapshotTasksClosed(fresh.repositoryId, () =>
+          prisma.$transaction((tx) => write(tx, fresh.repositoryId)),
+        );
+      }),
+    );
+  } else await write(prisma);
+  forgetPackageReuse(current.id);
+  const row = await findOwnedOrThrow({
+    find: (args) => prisma.package.findFirst(args),
+    args: { where: { id: current.id }, select: packageDetailSelect },
+    owner: { field: "ownerId", id: ownerId },
+    notFound: "Package not found.",
+  });
+  return { ...serializePackage(row), ...serializeRecentCheckouts(row), notes: row.notes };
+}
+
+export const deletePackageInput = z.object({ id: entityId });
+
+export async function deletePackage(
+  input: z.output<typeof deletePackageInput>,
+  ownerId: string,
+  removal?: Pick<NonNullable<Parameters<typeof deleteRepository>[1]>, "signal" | "authorize">,
+) {
+  // Serialized with re-keys: a concurrent one cannot attach (and start
+  // cloning) a replacement snapshot this delete would then miss. Both
+  // waits are bounded (the gate's PACKAGE_GATE_WAIT_MS, then the
+  // repository lock's REQUEST_LOCK_WAIT_MS) and answer CONFLICT /
+  // REPOSITORY_BUSY, so the delete can be retried.
+  await withDomainErrors(() =>
+    withSnapshotPackageGate(
+      input.id,
+      async () => {
+        const snapshot = await prisma.package.findFirst({
+          where: { id: input.id, ownerId, isSnapshot: true },
+          select: { repositoryId: true },
+        });
+        await removal?.authorize?.();
+        removal?.signal?.throwIfAborted();
+        if (snapshot?.repositoryId) {
+          const repositoryId = snapshot.repositoryId;
+          // Its clone or refresh is killed; the bounded lock wait covers the
+          // unwinding.
+          cancelSnapshotSync(repositoryId);
+          await deleteRepository(repositoryId, { ...removal, lockWaitMs: REQUEST_LOCK_WAIT_MS });
+        }
+        // Conversations keep `packageIdentifier` (their FK is SetNull); a live
+        // run notices on its next lease renewal.
+        const { count } = await prisma.package.deleteMany({ where: { id: input.id, ownerId } });
+        if (count === 0) throw reasonError("NOT_FOUND", "PACKAGE_NOT_FOUND", "Package not found.");
+      },
+      undefined,
+      removal?.signal,
+    ),
+  );
+  forgetPackageReuse(input.id);
+  return { ok: true as const };
+}
+
 export const packagesRouter = {
   list: protectedProcedure
-    .input(
-      cursorPageInput.extend({
-        ecosystem: ecosystemSchema.optional(),
-        search: shortText.optional(),
-      }),
-    )
-    .handler(async ({ input, context }) => {
-      const where: Prisma.PackageWhereInput = {
-        ownerId: context.session.user.id,
-        ...(input.ecosystem ? { ecosystem: toStoredEcosystem(input.ecosystem) } : {}),
-        ...(input.search
-          ? {
-              OR: [
-                { identifier: { contains: input.search, mode: "insensitive" } },
-                { displayName: { contains: input.search, mode: "insensitive" } },
-              ],
-            }
-          : {}),
-      };
-      const rows = await prisma.package.findMany({
-        where: withCursor(where, "createdAt", input.cursor, "desc"),
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: pageTake(input.limit),
-        select: packageListSelect,
-      });
-      const page = cursorPage(rows, input.limit, "createdAt");
-      return {
-        items: page.items.map((row) => ({
-          ...serializePackage(row),
-          ...serializeRecentCheckouts(row),
-        })),
-        nextCursor: page.nextCursor,
-      };
-    }),
+    .input(listPackagesInput)
+    .handler(({ input, context }) => listPackages(input, context.session.user.id)),
 
-  get: protectedProcedure.input(z.object({ id: entityId })).handler(async ({ input, context }) => {
-    const row = await findOwnedOrThrow({
-      find: (args) => prisma.package.findFirst(args),
-      args: { where: { id: input.id }, select: packageDetailSelect },
-      owner: ownerOf(context),
-      notFound: "Package not found.",
-    });
-    return { ...serializePackage(row), ...serializeRecentCheckouts(row), notes: row.notes };
-  }),
+  get: protectedProcedure
+    .input(getPackageInput)
+    .handler(({ input, context }) => getPackage(input, context.session.user.id)),
 
   create: protectedProcedure
-    .input(packageFieldsSchema.extend({ ecosystem: ecosystemSchema, name: shortText }))
-    .handler(async ({ input, context }) => {
-      const ownerId = context.session.user.id;
-      normalizeNameOrThrow(input.ecosystem, input.name);
-      await consumePackageWriteBudget(`user:${ownerId}`);
-      const row = await createPackageForOwner(ownerId, input);
-      return serializePackage(row);
-    }),
+    .input(createPackageInput)
+    .handler(({ input, context }) => createPackage(input, context.session.user.id)),
 
   update: protectedProcedure
-    .input(
-      z.object({
-        id: entityId,
-        displayName: shortText.optional(),
-        gitUrl: gitUrlSchema.optional(),
-        sshKeyId: entityId.nullish(),
-        subdirectory: subdirectorySchema.nullish(),
-        tagPattern: tagPatternSchema.nullish(),
-        defaultRef: refSchema.nullish(),
-        notes: longText.nullish(),
-      }),
-    )
-    .handler(async ({ input, context }) => {
-      const ownerId = context.session.user.id;
-      const current = await findOwnedOrThrow({
-        find: (args) => prisma.package.findFirst(args),
-        args: {
-          where: { id: input.id },
-          select: { id: true, gitUrl: true, sshKeyId: true, isSnapshot: true, repositoryId: true },
-        },
-        owner: ownerOf(context),
-        notFound: "Package not found.",
-      });
-      const data: Prisma.PackageUncheckedUpdateManyInput = {};
-      if (input.displayName !== undefined) data.displayName = input.displayName;
-      if (input.subdirectory !== undefined) data.subdirectory = input.subdirectory;
-      if (input.tagPattern !== undefined) data.tagPattern = input.tagPattern;
-      if (input.defaultRef !== undefined) data.defaultRef = input.defaultRef;
-      if (input.notes !== undefined) data.notes = input.notes;
-      if (
-        (input.gitUrl !== undefined && input.gitUrl !== current.gitUrl) ||
-        (input.sshKeyId !== undefined && input.sshKeyId !== current.sshKeyId)
-      ) {
-        await consumePackageWriteBudget(`user:${ownerId}`);
-        const source = await validatePackageSource(ownerId, {
-          gitUrl: input.gitUrl ?? current.gitUrl,
-          sshKeyId: input.sshKeyId === undefined ? current.sshKeyId : input.sshKeyId,
-        });
-        data.gitUrl = source.gitUrl;
-        data.sshKeyId = source.sshKeyId;
-        data.isSnapshot = false;
-        // A different remote (or key) is a different repository row; the
-        // next resolution links the right one.
-        if (source.gitUrl !== current.gitUrl || source.sshKeyId !== current.sshKeyId) {
-          data.repositoryId = null;
-        }
-      }
-      const write = async (
-        db: Prisma.TransactionClient | typeof prisma,
-        repositoryId = current.repositoryId,
-      ) => {
-        const { count } = await db.package.updateMany({ where: { id: current.id, ownerId }, data });
-        if (count === 0) throw reasonError("NOT_FOUND", "PACKAGE_NOT_FOUND", "Package not found.");
-        if (current.isSnapshot && repositoryId && data.isSnapshot === false) {
-          await db.repository.updateMany({
-            where: { id: repositoryId, ownerId, isSnapshot: true },
-            data: {
-              isSnapshot: false,
-              sshKeyId: typeof data.sshKeyId === "string" ? data.sshKeyId : null,
-              snapshotSyncStatus: "NONE",
-              snapshotSyncError: null,
-            },
-          });
-        }
-      };
-      if (current.isSnapshot && data.isSnapshot === false) {
-        // No pasted-key task may go on (or start) for a package that is no
-        // longer a snapshot: serialized with re-keys, on the repository the
-        // package has now (a concurrent re-key may have attached a new one).
-        // A wait past PACKAGE_GATE_WAIT_MS answers CONFLICT / REPOSITORY_BUSY.
-        await withDomainErrors(() =>
-          withSnapshotPackageGate(current.id, async () => {
-            const fresh = await prisma.package.findFirst({
-              where: { id: current.id, ownerId },
-              select: { repositoryId: true },
-            });
-            if (!fresh) throw reasonError("NOT_FOUND", "PACKAGE_NOT_FOUND", "Package not found.");
-            await withSnapshotTasksClosed(fresh.repositoryId, () =>
-              prisma.$transaction((tx) => write(tx, fresh.repositoryId)),
-            );
-          }),
-        );
-      } else await write(prisma);
-      forgetPackageReuse(current.id);
-      const row = await findOwnedOrThrow({
-        find: (args) => prisma.package.findFirst(args),
-        args: { where: { id: current.id }, select: packageDetailSelect },
-        owner: ownerOf(context),
-        notFound: "Package not found.",
-      });
-      return { ...serializePackage(row), ...serializeRecentCheckouts(row), notes: row.notes };
-    }),
+    .input(updatePackageInput)
+    .handler(({ input, context }) => updatePackage(input, context.session.user.id)),
 
   /**
    * Re-key a snapshot package (pasted credentials). Answers at once: the
@@ -374,37 +431,8 @@ export const packagesRouter = {
    * REPOSITORY_BUSY).
    */
   delete: protectedProcedure
-    .input(z.object({ id: entityId }))
-    .handler(async ({ input, context }) => {
-      const ownerId = context.session.user.id;
-      // Serialized with re-keys: a concurrent one cannot attach (and start
-      // cloning) a replacement snapshot this delete would then miss. Both
-      // waits are bounded (the gate's PACKAGE_GATE_WAIT_MS, then the
-      // repository lock's REQUEST_LOCK_WAIT_MS) and answer CONFLICT /
-      // REPOSITORY_BUSY, so the delete can be retried.
-      await withDomainErrors(() =>
-        withSnapshotPackageGate(input.id, async () => {
-          const snapshot = await prisma.package.findFirst({
-            where: { id: input.id, ownerId, isSnapshot: true },
-            select: { repositoryId: true },
-          });
-          if (snapshot?.repositoryId) {
-            const repositoryId = snapshot.repositoryId;
-            // Its clone or refresh is killed; the bounded lock wait covers the
-            // unwinding.
-            cancelSnapshotSync(repositoryId);
-            await deleteRepository(repositoryId, { lockWaitMs: REQUEST_LOCK_WAIT_MS });
-          }
-          // Conversations keep `packageIdentifier` (their FK is SetNull); a live
-          // run notices on its next lease renewal.
-          const { count } = await prisma.package.deleteMany({ where: { id: input.id, ownerId } });
-          if (count === 0)
-            throw reasonError("NOT_FOUND", "PACKAGE_NOT_FOUND", "Package not found.");
-        }),
-      );
-      forgetPackageReuse(input.id);
-      return { ok: true as const };
-    }),
+    .input(deletePackageInput)
+    .handler(({ input, context }) => deletePackage(input, context.session.user.id)),
 
   lookupRegistry: protectedProcedure
     .input(

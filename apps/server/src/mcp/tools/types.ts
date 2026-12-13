@@ -1,3 +1,4 @@
+import type { McpScope } from "@cockpit-context/auth/mcp-config";
 import type { z } from "zod";
 
 import type { McpIdentity } from "../credentials";
@@ -34,8 +35,7 @@ export interface McpToolDefinition<Schema extends z.ZodType = z.ZodType> {
   name: string;
   description: string;
   input: Schema;
-  /** Listed and callable only when the connection may propose packages. */
-  requiresPropose?: boolean;
+  scope: McpScope;
   /** Also spends the per-credential query budget (a model-spending run). */
   spendsQuery?: boolean;
   run(input: z.output<Schema>, ctx: McpToolContext): Promise<unknown>;

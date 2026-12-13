@@ -193,6 +193,7 @@ describe("repositoriesRouter", () => {
       await expect(client().refresh({ packageId: "pkg-1" })).resolves.toEqual({
         queued: true,
         reason: null,
+        jobId: "job-1",
       });
       expect(enqueue).toHaveBeenCalledWith(
         expect.objectContaining({ type: "repository.fetch" }),

@@ -22,7 +22,7 @@ import {
   CredentialStatePill,
   RowIcon,
 } from "@/components/access/access-section";
-import { FlagSwitches } from "@/components/access/flag-switches";
+import { FlagSwitches, McpScopeSummary } from "@/components/access/flag-switches";
 import {
   CreateTokenDialog,
   RegenerateTokenDialog,
@@ -202,19 +202,21 @@ function TokenRow({
           <span className="sr-only">{t("dashboard:access.tokens.prefix")} </span>
           {token.lookupPrefix}…
         </p>
+        <McpScopeSummary scopes={token.scopes} />
         <CredentialDates
           createdAt={token.createdAt}
           lastUsedAt={token.lastUsedAt}
           expiresAt={active ? token.expiresAt : undefined}
         />
         <CredentialMonthSpend spend={token.monthSpend} />
-        <FlagSwitches
-          variant="row"
-          subject={token.name}
-          value={shown}
-          disabled={!active || update.isPending}
-          onChange={(next) => update.mutate({ id: token.id, ...next })}
-        />
+        {token.scopes.includes("mcp:propose") ? (
+          <FlagSwitches
+            subject={token.name}
+            value={shown}
+            disabled={!active || update.isPending}
+            onChange={(next) => update.mutate({ id: token.id, ...next })}
+          />
+        ) : null}
       </div>
       {active ? (
         <DropdownMenu>

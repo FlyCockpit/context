@@ -20,7 +20,8 @@ model McpAgentToken {
   lookupPrefix String    @unique
   /// HMAC of the full token (key derived from BETTER_AUTH_SECRET).
   secretDigest String    @unique
-  /// May call `propose_dependency` / `get_proposal`. Off hides both tools.
+  scopes       String[]  @default(["mcp:read", "mcp:propose"])
+  /// Additional proposal restriction on this credential.
   allowPropose Boolean   @default(true)
   /// Proposals from this token create the package immediately (never for a
   /// package that needs an SSH key).
@@ -53,6 +54,7 @@ model McpGrant {
   referenceId  String
   /// Snapshot of the client's display name at consent time.
   clientName   String?
+  scopes       String[]  @default(["mcp:read", "mcp:propose"])
   allowPropose Boolean   @default(true)
   autoApprove  Boolean   @default(false)
   lastUsedAt   DateTime?

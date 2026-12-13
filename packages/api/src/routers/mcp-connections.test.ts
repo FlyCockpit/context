@@ -37,6 +37,7 @@ function grantRow(overrides: Record<string, unknown> = {}) {
     createdAt: NOW,
     clientId: "client-abc",
     clientName: "Claude Code",
+    scopes: ["mcp:read", "mcp:propose"],
     allowPropose: true,
     autoApprove: false,
     lastUsedAt: null,

@@ -87,6 +87,7 @@ describe("issueMcpGrantClaims", () => {
     db.mcpGrant.findUnique.mockResolvedValue(active);
     await expect(
       issueMcpGrantClaims({
+        scopes: ["mcp"],
         grantType: "refresh_token",
         userId: "u",
         clientId: "c",
@@ -100,6 +101,7 @@ describe("issueMcpGrantClaims", () => {
     db.mcpGrant.findUnique.mockResolvedValue(tombstone);
     await expect(
       issueMcpGrantClaims({
+        scopes: ["mcp"],
         grantType: "authorization_code",
         sessionId: "s1",
         userId: "u",
@@ -115,6 +117,7 @@ describe("issueMcpGrantClaims", () => {
     db.oauthClient.findUnique.mockResolvedValue({ name: "Claude Code" });
     await expect(
       issueMcpGrantClaims({
+        scopes: ["mcp"],
         grantType: "authorization_code",
         sessionId: "s1",
         userId: "u",
@@ -131,9 +134,34 @@ describe("issueMcpGrantClaims", () => {
     });
   });
 
+  it.each(["authorization_code", "refresh_token"] as const)(
+    "only issues admin scope for an approved grant with current admin authority (%s)",
+    async (grantType) => {
+      const issue = () =>
+        issueMcpGrantClaims({
+          grantType,
+          userId: "u",
+          clientId: "c",
+          referenceId: "r",
+          sessionId: "s1",
+          scopes: ["mcp:admin"],
+          secret: SECRET,
+        });
+      const owner = { role: "admin", banned: false, emailVerified: true, twoFactorEnabled: true };
+      vi.mocked(prisma.user.findUnique, { partial: true }).mockResolvedValue(owner);
+      db.mcpGrant.findUnique.mockResolvedValue({ ...active, scopes: ["mcp:read", "mcp:propose"] });
+      await expect(issue()).rejects.toMatchObject({ body: { error: "invalid_grant" } });
+      db.mcpGrant.findUnique.mockResolvedValue({ ...active, scopes: ["mcp:admin"] });
+      await expect(issue()).resolves.toEqual({ mcp_grant_id: active.id });
+      owner.role = "user";
+      await expect(issue()).rejects.toMatchObject({ body: { error: "invalid_grant" } });
+    },
+  );
+
   it("fails closed without a durable reference on refresh", async () => {
     await expect(
       issueMcpGrantClaims({
+        scopes: ["mcp"],
         grantType: "refresh_token",
         userId: "u",
         clientId: "c",

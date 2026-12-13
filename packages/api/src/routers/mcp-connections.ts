@@ -26,6 +26,7 @@ const grantSelect = {
   createdAt: true,
   clientId: true,
   clientName: true,
+  scopes: true,
   allowPropose: true,
   autoApprove: true,
   lastUsedAt: true,
@@ -41,8 +42,8 @@ function serializeGrant(row: GrantRow, monthSpend: CredentialMonthSpend = ZERO_C
     clientId: row.clientId,
     /** Client-supplied at registration: render as plain text. */
     clientName: row.clientName,
-    allowPropose: row.allowPropose,
-    autoApprove: row.autoApprove,
+    scopes: row.scopes,
+    ...normalizeMcpFlags(row.scopes.includes("mcp:propose") && row.allowPropose, row.autoApprove),
     lastUsedAt: row.lastUsedAt,
     revokedAt: row.revokedAt,
     state: row.revokedAt ? ("revoked" as const) : ("active" as const),
@@ -91,7 +92,7 @@ export const mcpConnectionsRouter = {
         throw reasonError("CONFLICT", "CONNECTION_REVOKED", "That connection was revoked.");
       }
       const { allowPropose, autoApprove } = normalizeMcpFlags(
-        input.allowPropose ?? current.allowPropose,
+        current.scopes.includes("mcp:propose") && (input.allowPropose ?? current.allowPropose),
         input.autoApprove ?? current.autoApprove,
       );
       const { count } = await prisma.mcpGrant.updateMany({

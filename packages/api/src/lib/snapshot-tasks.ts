@@ -195,8 +195,9 @@ export function withSnapshotPackageGate<T>(
   packageId: string,
   fn: () => Promise<T>,
   waitMs = PACKAGE_GATE_WAIT_MS,
+  signal?: AbortSignal,
 ): Promise<T> {
-  return withLock(snapshotPackageGateKey(packageId), fn, undefined, { waitMs });
+  return withLock(snapshotPackageGateKey(packageId), fn, signal, { waitMs });
 }
 
 export function snapshotPackageGateKey(packageId: string): string {

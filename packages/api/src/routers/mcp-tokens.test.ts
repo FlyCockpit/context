@@ -48,6 +48,7 @@ const { mcpTokensRouter } = await import("./mcp-tokens");
 const db = prisma as unknown as {
   $transaction: MockInstance;
   session: { findFirst: MockInstance };
+  user: { findUnique: MockInstance };
   mcpAgentToken: {
     findMany: MockInstance;
     findFirst: MockInstance;
@@ -66,6 +67,7 @@ function tokenRow(overrides: Record<string, unknown> = {}) {
     createdAt: NOW,
     name: "laptop",
     lookupPrefix: "cockpit_context_abcdefghijkl",
+    scopes: ["mcp:read", "mcp:propose"],
     allowPropose: true,
     autoApprove: false,
     lastUsedAt: null,
@@ -214,6 +216,51 @@ describe("mcpTokensRouter", () => {
       });
     });
 
+    it("allows explicit read scope and checks the database role before minting admin scope", async () => {
+      db.mcpAgentToken.count.mockResolvedValue(0);
+      db.mcpAgentToken.create.mockImplementation(async ({ data }: { data: object }) =>
+        tokenRow(data),
+      );
+      const read = await client().create({
+        name: "worker",
+        scopes: ["mcp:read"],
+        autoApprove: true,
+      });
+      expect(read.token).toMatchObject({
+        scopes: ["mcp:read"],
+        allowPropose: false,
+        autoApprove: false,
+      });
+
+      db.user.findUnique.mockResolvedValue({ role: "user", banned: false });
+      await expect(client().create({ name: "admin", scopes: ["mcp:admin"] })).rejects.toSatisfy(
+        expectReason("FORBIDDEN"),
+      );
+      expect(db.mcpAgentToken.create).toHaveBeenCalledTimes(1);
+
+      db.user.findUnique.mockResolvedValue({
+        role: "admin",
+        banned: false,
+        emailVerified: true,
+        twoFactorEnabled: false,
+        createdAt: new Date(0),
+      });
+      await expect(client().create({ name: "admin", scopes: ["mcp:admin"] })).rejects.toSatisfy(
+        expectReason("FORBIDDEN"),
+      );
+      db.user.findUnique.mockResolvedValue({
+        role: "admin",
+        banned: false,
+        emailVerified: true,
+        twoFactorEnabled: true,
+      });
+      await expect(
+        client().create({ name: "admin", scopes: ["mcp:admin"] }),
+      ).resolves.toMatchObject({
+        token: { scopes: ["mcp:admin"] },
+      });
+    });
+
     it("refuses past and far-future expiries and the active-token cap", async () => {
       await expect(
         client().create({ name: "x", expiresAt: new Date(Date.now() - 1_000) }),
@@ -293,6 +340,16 @@ describe("mcpTokensRouter", () => {
 
   describe("regenerate", () => {
     const FUTURE = new Date(Date.now() + 30 * 86_400_000);
+
+    it("refuses to reissue an admin token after demotion", async () => {
+      db.mcpAgentToken.findFirst.mockResolvedValue(tokenRow({ scopes: ["mcp:admin"] }));
+      db.user.findUnique.mockResolvedValue({ role: "user", banned: false });
+      await expect(client().regenerate({ id: "tok-1" })).rejects.toSatisfy(
+        expectReason("FORBIDDEN"),
+      );
+      expect(db.mcpAgentToken.updateMany).not.toHaveBeenCalled();
+      expect(db.mcpAgentToken.create).not.toHaveBeenCalled();
+    });
 
     it("revokes the old row and mints a new secret with the same name, flags and expiry, in one Serializable transaction", async () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

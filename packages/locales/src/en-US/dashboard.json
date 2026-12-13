@@ -117,14 +117,15 @@
       "y1": "1 year",
       "never": "Never"
     },
+    "scopes": {
+      "legend": "Tool permissions",
+      "read": "Read and ask about dependencies",
+      "propose": "Propose packages",
+      "admin": "Administer catalog and operations"
+    },
     "flags": {
-      "legend": "What this agent may do",
-      "allowPropose": "Allow this agent to propose packages",
       "allowProposeShort": "May propose packages",
-      "allowProposeHint": "It can ask you to add a package it needs. Each proposal waits for you on the Proposals page.",
-      "autoApprove": "Auto-approve its proposals",
       "autoApproveShort": "Auto-approve proposals",
-      "autoApproveHint": "Its proposals become packages without waiting for you. Packages that need an SSH key always wait.",
       "saved": "Saved",
       "saveFailed": "Couldn’t save that change. Try again.",
       "rowLabel": "{{flag}}: {{name}}"

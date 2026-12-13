@@ -1,10 +1,6 @@
 import { requireMcpAuth } from "@better-auth/mcp";
 import { onUserBanned } from "@cockpit-context/auth/ban";
-import {
-  MCP_RESOURCE_SCOPE,
-  MCP_RESOURCE_SCOPES,
-  parseMcpScopes,
-} from "@cockpit-context/auth/mcp-config";
+import { MCP_LEGACY_SCOPE } from "@cockpit-context/auth/mcp-config";
 import type { AuthInfo } from "@modelcontextprotocol/server";
 import type { Context } from "hono";
 
@@ -15,10 +11,12 @@ import {
   isAgentTokenSecret,
   type McpCredentialResult,
   type McpIdentity,
+  signedMcpScopes,
 } from "./credentials";
 import {
   errorClass,
   mcpForbiddenResponse,
+  mcpInsufficientScopeResponse,
   mcpInternalErrorResponse,
   mcpRequestAbortedResponse,
   mcpSanitizedLog,
@@ -39,7 +37,7 @@ import {
  *    - `Authorization: Bearer cockpit_context_…`: an API token (`resolveAgentToken`);
  *    - any other bearer: an OAuth access token, verified by Better-Auth's
  *      `requireMcpAuth` (JWKS signature, issuer, audience
- *      `<BETTER_AUTH_URL>/mcp`, expiry, the `mcp` scope), then resolved to
+ *      `<BETTER_AUTH_URL>/mcp`, expiry), then checked for an MCP scope and resolved to
  *      its live grant (`resolveOauthClaims`);
  *    - nothing: 401 with `WWW-Authenticate` naming the resource metadata.
  * 3. The per-identity request quota (verified identity only).
@@ -179,7 +177,7 @@ function refusalResponse(
     : mcpUnauthorizedResponse({
         description: "Invalid or expired credential",
         resourceUrl,
-        scope: MCP_RESOURCE_SCOPE,
+        scope: MCP_LEGACY_SCOPE,
       });
 }
 
@@ -225,7 +223,7 @@ export function createMcpRequestHandler(options: CreateMcpRequestHandlerOptions)
       const signal = owned.signal;
       const request = canonicalMcpRequest(c.req.raw, options.publicOrigin, signal);
 
-      const admitIdentity = async (result: McpCredentialResult, scopes: string[]) => {
+      const admitIdentity = async (result: McpCredentialResult) => {
         if (signal.aborted) return mcpRequestAbortedResponse();
         if (!result.ok) {
           mcpSanitizedLog(`rejected: ${result.reason}`, { requestId });
@@ -249,7 +247,7 @@ export function createMcpRequestHandler(options: CreateMcpRequestHandlerOptions)
             identity.credential.kind === "oauth"
               ? identity.credential.clientId
               : `token:${identity.credential.tokenId}`,
-          scopes,
+          scopes: identity.scopes,
           resource: new URL(options.resourceUrl),
         };
         options.onVerified({ authInfo, identity, requestId, signal });
@@ -259,31 +257,24 @@ export function createMcpRequestHandler(options: CreateMcpRequestHandlerOptions)
       const bearer = extractBearerToken(request.headers.get("authorization"));
       let response: Response;
       if (bearer !== null && isAgentTokenSecret(bearer)) {
-        response = await admitIdentity(await options.resolveAgentToken(bearer, now()), [
-          MCP_RESOURCE_SCOPE,
-        ]);
+        response = await admitIdentity(await options.resolveAgentToken(bearer, now()));
       } else {
         // Missing, non-bearer and OAuth credentials all go through the
         // upstream verifier, which answers the RFC 9728 challenge itself.
         const verified = requireMcpAuth(
           options.authInstance,
           async (_verifiedRequest, claims) => {
-            const scopes = parseMcpScopes(
-              typeof claims.scope === "string" || Array.isArray(claims.scope)
-                ? (claims.scope as string | string[])
-                : null,
-            );
-            return admitIdentity(
-              await options.resolveOauthClaims(claims as Record<string, unknown>, now()),
-              scopes,
-            );
+            if (signedMcpScopes(claims.scope).length === 0) {
+              return mcpInsufficientScopeResponse(options.resourceUrl);
+            }
+            return admitIdentity(await options.resolveOauthClaims(claims, now()));
           },
           {
             issuer: options.issuerUrl,
             resource: options.resourceUrl,
             jwksUrl: options.jwksUrl,
-            requiredScopes: [MCP_RESOURCE_SCOPE],
-            challengeScopes: MCP_RESOURCE_SCOPES,
+            // Existing registered clients can still re-authorize with their original scope.
+            challengeScopes: [MCP_LEGACY_SCOPE],
           },
         );
         response = await verified(request);

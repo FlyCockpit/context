@@ -2,7 +2,13 @@ import { createHmac } from "node:crypto";
 import { getOAuthProviderState } from "@better-auth/oauth-provider";
 import prisma, { type Prisma } from "@cockpit-context/db";
 import { APIError } from "better-auth/api";
-import { hasLiveSession, withUserCredentialTransaction } from "./oauth-revocation";
+import { z } from "zod";
+import { MCP_ADMIN_SCOPE } from "./mcp-config";
+import {
+  hasLiveMcpAdminAuthority,
+  hasLiveSession,
+  withUserCredentialTransaction,
+} from "./oauth-revocation";
 
 /**
  * Application-owned MCP grant generations (`McpGrant`), ported from
@@ -107,6 +113,7 @@ const GRANT_SELECT = {
   clientId: true,
   referenceId: true,
   revokedAt: true,
+  scopes: true,
 } as const;
 
 /**
@@ -130,13 +137,60 @@ function findGrantByReference(
   clientId: string,
   referenceId: string,
   db: Prisma.TransactionClient = prisma,
-): Promise<McpGrantRecord | null> {
+): Promise<(McpGrantRecord & { scopes: string[] }) | null> {
   return sanitizedGrantStorage("findGrantByReference", () =>
     db.mcpGrant.findUnique({
       where: { userId_clientId_referenceId: { userId, clientId, referenceId } },
       select: GRANT_SELECT,
     }),
   );
+}
+
+async function assertAdminGrant(
+  grant: Awaited<ReturnType<typeof findGrantByReference>>,
+  userId: string,
+  db: Prisma.TransactionClient,
+) {
+  if (
+    !grant ||
+    grant.userId !== userId ||
+    grant.revokedAt !== null ||
+    !grant.scopes.includes(MCP_ADMIN_SCOPE) ||
+    !(await hasLiveMcpAdminAuthority(db, userId))
+  ) {
+    throw new APIError("BAD_REQUEST", { error: "invalid_grant" });
+  }
+}
+
+const adminAccessClaims = z.object({
+  sub: z.string().min(1),
+  client_id: z.string().min(1),
+  [MCP_GRANT_ID_CLAIM]: z.string().min(1),
+});
+
+/** Better Auth may return a cached refresh response without running the claims extension. */
+export async function checkMcpAdminTokenResponse(accessToken: unknown) {
+  let payload: unknown;
+  if (typeof accessToken === "string") {
+    const parts = accessToken.split(".");
+    const encoded = parts.length === 3 ? parts[1] : undefined;
+    if (encoded) {
+      try {
+        // This JWT is Better Auth's own token endpoint response, never a token from the request.
+        payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+      } catch {
+        // An unexpected response shape is refused below.
+      }
+    }
+  }
+  const claims = adminAccessClaims.safeParse(payload);
+  if (!claims.success) throw new APIError("BAD_REQUEST", { error: "invalid_grant" });
+  const { sub, client_id: clientId, [MCP_GRANT_ID_CLAIM]: id } = claims.data;
+  const grant = await prisma.mcpGrant.findUnique({
+    where: { id, clientId, userId: sub },
+    select: GRANT_SELECT,
+  });
+  await assertAdminGrant(grant, sub, prisma);
 }
 
 /**
@@ -153,6 +207,7 @@ function findGrantByReference(
  */
 export async function issueMcpGrantClaims({
   grantType,
+  scopes,
   userId,
   clientId,
   referenceId,
@@ -160,6 +215,7 @@ export async function issueMcpGrantClaims({
   secret,
 }: {
   grantType: string | undefined;
+  scopes: readonly string[];
   userId: string | undefined;
   clientId: string;
   referenceId?: string | undefined;
@@ -176,6 +232,7 @@ export async function issueMcpGrantClaims({
     throw new McpGrantError("missing-session", "MCP grant requires the durable consent reference");
   }
 
+  const requireAdmin = scopes.includes(MCP_ADMIN_SCOPE);
   if (grantType === "authorization_code" || grantType === "refresh_token") {
     return withUserCredentialTransaction(userId, async (tx) => {
       // Delayed code exchanges must never recreate a swept grant. Refreshes
@@ -196,6 +253,7 @@ export async function issueMcpGrantClaims({
           `MCP grant decision rejected token issuance: ${decision.reason}`,
         );
       }
+      if (requireAdmin) await assertAdminGrant(existing, userId, tx);
       if (decision.action === "reuse") return { [MCP_GRANT_ID_CLAIM]: decision.grant.id };
       const clientName = await sanitizedGrantStorage("findClientName", () =>
         tx.oauthClient.findUnique({ where: { clientId }, select: { name: true } }),
@@ -219,7 +277,10 @@ export async function issueMcpGrantClaims({
   }
 
   const exact = await findGrantByReference(userId, clientId, reference);
-  if (exact !== null && exact.revokedAt === null) return { [MCP_GRANT_ID_CLAIM]: exact.id };
+  if (exact !== null && exact.revokedAt === null) {
+    if (requireAdmin) await assertAdminGrant(exact, userId, prisma);
+    return { [MCP_GRANT_ID_CLAIM]: exact.id };
+  }
   throw new McpGrantError("inactive-on-refresh", "No active MCP grant generation for token claims");
 }
 

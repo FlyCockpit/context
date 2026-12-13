@@ -44,6 +44,7 @@ const { default: prisma } = await import("@cockpit-context/db");
 const { installFakeRows } = await import("./test-support/fake-git-db");
 const { createFixtureRepo, fixtureGit } = await import("./test-support/fixture-repo");
 const repos = await import("./repositories");
+const { withRepositoryLock } = await import("./locks");
 const { onRepositoryChange } = await import("./repository-change-hooks");
 const { repositoryDir, sweepTrash } = await import("./paths");
 const { GitCommandError } = await import("./git-exec");
@@ -433,6 +434,28 @@ describe("fetchRepository", () => {
 });
 
 describe("deleteRepository", () => {
+  it("cancels a deletion waiting for the repository lock when its request ends", async () => {
+    const repo = await repos.ensureRepository({ gitUrl: pkg.gitUrl, ownerId: "user-1" });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const held = withRepositoryLock(repo.id, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    try {
+      await entered.promise;
+      const controller = new AbortController();
+      const remove = repos.deleteRepository(repo.id, { signal: controller.signal });
+      controller.abort(new Error("MCP request ended"));
+      await expect(remove).rejects.toThrow("MCP request ended");
+    } finally {
+      release.resolve();
+      await held;
+    }
+    expect(db.repository.delete).not.toHaveBeenCalled();
+    await expect(stat(repositoryDir(repo.id))).resolves.toBeDefined();
+  });
+
   it("refuses while a checkout is leased, unless forced", async () => {
     const repo = await repos.ensureRepository({ gitUrl: pkg.gitUrl, ownerId: "user-1" });
     db.checkoutLease.count?.mockResolvedValue(1);

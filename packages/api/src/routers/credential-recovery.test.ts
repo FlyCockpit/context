@@ -1,5 +1,6 @@
 vi.mock("@cockpit-context/env/shared", () => ({ env: { DATABASE_POOL_MAX: 10 } }));
 
+import { MCP_DEFAULT_SCOPES } from "@cockpit-context/auth/mcp-config";
 import type { Prisma } from "@cockpit-context/db";
 import { createRouterClient } from "@orpc/server";
 import type { MockInstance } from "vitest";
@@ -155,6 +156,7 @@ beforeEach(() => {
       id: "g1",
       revokedAt: null,
       lastUsedAt: new Date(),
+      scopes: [...MCP_DEFAULT_SCOPES],
       allowPropose: true,
       autoApprove: false,
       User: { id: "user-a", banned: false },
@@ -173,6 +175,7 @@ const authenticate = (token: string) =>
   resolveAgentToken(token, { prisma, secret: SECRET, now: new Date() });
 const exchange = () =>
   issueMcpGrantClaims({
+    scopes: ["mcp"],
     grantType: "authorization_code",
     userId: "user-a",
     sessionId: session?.id,
@@ -187,6 +190,7 @@ const approve = () =>
     clientId: "c",
     referenceId: "r",
     clientName: "Agent",
+    scopes: [...MCP_DEFAULT_SCOPES],
     flags: { allowPropose: true, autoApprove: false },
   });
 
@@ -222,7 +226,7 @@ describe("credential recovery races", () => {
     expect(
       (
         await resolveOauthClaims(
-          { ...claims, sub: "user-a", client_id: "c" },
+          { ...claims, sub: "user-a", client_id: "c", scope: "mcp" },
           { prisma, now: new Date() },
         )
       ).ok,
@@ -245,12 +249,13 @@ describe("credential recovery races", () => {
     expect(await authenticate(secret)).toMatchObject({ ok: false, reason: "revoked API token" });
     expect(
       await resolveOauthClaims(
-        { ...claims, sub: "user-a", client_id: "c" },
+        { ...claims, sub: "user-a", client_id: "c", scope: "mcp" },
         { prisma, now: new Date() },
       ),
     ).toMatchObject({ ok: false });
     await expect(
       issueMcpGrantClaims({
+        scopes: ["mcp"],
         grantType: "refresh_token",
         userId: "user-a",
         clientId: "c",
@@ -268,6 +273,7 @@ describe("credential recovery races", () => {
       // The real provider may serialize/sign its response after the claims
       // extension has released the issuance lock. A reset must still win.
       const claims = await issueMcpGrantClaims({
+        scopes: ["mcp"],
         grantType: "refresh_token",
         userId: "user-a",
         clientId: "c",
@@ -285,12 +291,13 @@ describe("credential recovery races", () => {
     const claims = await refreshing;
     expect(
       await resolveOauthClaims(
-        { ...claims, sub: "user-a", client_id: "c" },
+        { ...claims, sub: "user-a", client_id: "c", scope: "mcp" },
         { prisma, now: new Date() },
       ),
     ).toMatchObject({ ok: false });
     await expect(
       issueMcpGrantClaims({
+        scopes: ["mcp"],
         grantType: "refresh_token",
         userId: "user-a",
         clientId: "c",

@@ -4,6 +4,10 @@ All notable changes are documented here using [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Added
+
+- Scoped MCP API tokens and OAuth grants. Worker agents can use read-only credentials, and administrators can explicitly authorize catalog management and operations tools on `/mcp`. Existing credentials retain their read and proposal permissions.
+
 ### Changed
 
 - Undoing an account archive lifts the ban. Revoked OAuth connections and MCP tokens stay revoked.

@@ -15,6 +15,7 @@ import { credentialKey, type McpIdentity } from "./credentials";
 import { errorClass, mcpSanitizedLog } from "./errors";
 import { redactString, toJsonSafe } from "./redaction";
 import { type McpToolDispatch, resolveMcpToolDispatch } from "./tool-dispatch";
+import { adminTools } from "./tools/admin";
 import { listDependenciesTool } from "./tools/dependencies";
 import { getProposalTool, proposeDependencyTool } from "./tools/proposals";
 import { createQueryTools } from "./tools/query";
@@ -26,7 +27,7 @@ import { type McpToolContext, type McpToolDefinition, McpToolError } from "./too
  *
  *   1. dispatch: the verified request's identity (`tool-dispatch.ts`); none →
  *      fail closed;
- *   2. flags: a propose tool on a connection that may not propose answers
+ *   2. scope: a tool outside the connection’s effective scope answers
  *      exactly like an unknown tool (and is not listed);
  *   3. rate limits per credential: tool calls per minute
  *      (`COCKPIT_CONTEXT_MCP_TOOL_CALLS_PER_MINUTE`) and, for `query_dependency`,
@@ -46,6 +47,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   ...createQueryTools(),
   proposeDependencyTool,
   getProposalTool,
+  ...adminTools,
 ];
 
 /** Hard cap on one tool's serialized output. */
@@ -54,7 +56,9 @@ const MCP_TOOL_OUTPUT_MAX_BYTES = 256 * 1024;
 const OUTPUT_BUDGET_BYTES = MCP_TOOL_OUTPUT_MAX_BYTES - 1024;
 
 function mcpToolAllowed(tool: McpToolDefinition, identity: McpIdentity): boolean {
-  return !tool.requiresPropose || identity.allowPropose;
+  return (
+    identity.scopes.includes(tool.scope) && (tool.scope !== "mcp:propose" || identity.allowPropose)
+  );
 }
 
 /**
@@ -80,13 +84,12 @@ function advertisedSchema(tool: McpToolDefinition): StandardSchemaWithJSON {
 }
 
 /**
- * Registers the tools this request's connection may call. Without a verified
- * dispatch the non-propose tools are listed and every call fails closed.
+ * Registers only the tools this verified connection may call.
  */
 export function registerMcpTools(server: McpServer, ctx?: McpRequestContext): void {
   const dispatch = resolveMcpToolDispatch(ctx?.authInfo);
   for (const tool of MCP_TOOLS) {
-    if (tool.requiresPropose && !dispatch?.identity.allowPropose) continue;
+    if (!dispatch || !mcpToolAllowed(tool, dispatch.identity)) continue;
     server.registerTool<StandardSchemaWithJSON, StandardSchemaWithJSON>(
       tool.name,
       { description: tool.description, inputSchema: advertisedSchema(tool) },

@@ -24,7 +24,7 @@ import { defineTool, McpToolError } from "./types";
 
 /**
  * `propose_dependency` and `get_proposal` (docs/product.md). Both are listed and callable only for a connection whose
- * propose flag is on (`requiresPropose`). A proposal waits for the owner's
+ * propose flag is on (`mcp:propose`). A proposal waits for the owner's
  * decision unless the connection auto-approves; one that needs an SSH key
  * (or whose source does not validate) always waits.
  *
@@ -321,7 +321,7 @@ export const proposeDependencyTool = defineTool({
     "Give the ecosystem (npm, pypi, cargo, go or git), the registry name, and a short reason; Cockpit Context looks up the git URL from the registry when you leave git_url out.",
   ].join(" "),
   input: proposeInput,
-  requiresPropose: true,
+  scope: "mcp:propose",
   run: (input, ctx) => runProposeDependency(input, ctx.identity),
 });
 
@@ -330,6 +330,6 @@ export const getProposalTool = defineTool({
   description:
     "Check a proposal made with propose_dependency: pending, approved (with the identifier to query) or rejected (with the user's reason).",
   input: getProposalInput,
-  requiresPropose: true,
+  scope: "mcp:propose",
   run: (input, ctx) => runGetProposal(input, ctx.identity.userId),
 });

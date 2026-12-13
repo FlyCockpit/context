@@ -18,6 +18,7 @@ vi.mock("@cockpit-context/env/server", () => ({
   env: {},
 }));
 
+import { invalidateForceTwoFactorSettingsCache } from "@cockpit-context/auth/server-two-factor-policy";
 import type { Context } from "./context";
 import {
   adminOr404Procedure,
@@ -27,7 +28,6 @@ import {
   checkSessionAccess,
   protectedProcedure,
 } from "./index";
-import { invalidateForceTwoFactorSettingsCache } from "./lib/two-factor-policy";
 
 const { default: prisma } = await import("@cockpit-context/db");
 

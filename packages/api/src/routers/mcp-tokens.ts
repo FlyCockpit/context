@@ -1,5 +1,11 @@
+import {
+  MCP_ADMIN_SCOPE,
+  MCP_DEFAULT_SCOPES,
+  MCP_TOOL_SCOPES,
+} from "@cockpit-context/auth/mcp-config";
 import { normalizeMcpFlags as flags } from "@cockpit-context/auth/mcp-consent-flags";
 import {
+  hasLiveMcpAdminAuthority,
   hasLiveSession,
   withUserCredentialTransaction,
 } from "@cockpit-context/auth/oauth-revocation";
@@ -80,6 +86,7 @@ const mcpTokenSelect = {
   createdAt: true,
   name: true,
   lookupPrefix: true,
+  scopes: true,
   allowPropose: true,
   autoApprove: true,
   lastUsedAt: true,
@@ -106,8 +113,9 @@ function serializeToken(
     name: row.name,
     /** Non-secret prefix, so the user can tell tokens apart. */
     lookupPrefix: row.lookupPrefix,
-    allowPropose: row.allowPropose,
-    autoApprove: row.autoApprove,
+    scopes: row.scopes,
+    allowPropose: row.scopes.includes("mcp:propose") && row.allowPropose,
+    autoApprove: row.scopes.includes("mcp:propose") && row.allowPropose && row.autoApprove,
     lastUsedAt: row.lastUsedAt,
     revokedAt: row.revokedAt,
     expiresAt: row.expiresAt,
@@ -150,6 +158,7 @@ export const mcpTokensRouter = {
         name: shortText,
         /** Omit or null for a token that never expires. */
         expiresAt: z.coerce.date().nullish(),
+        scopes: z.array(z.enum(MCP_TOOL_SCOPES)).min(1).max(MCP_TOOL_SCOPES.length).optional(),
         allowPropose: z.boolean().default(true),
         autoApprove: z.boolean().default(false),
       }),
@@ -158,6 +167,7 @@ export const mcpTokensRouter = {
       const userId = context.session.user.id;
       const now = new Date();
       const expiresAt = input.expiresAt ?? null;
+      const scopes = [...new Set(input.scopes ?? MCP_DEFAULT_SCOPES)];
       if (expiresAt) {
         if (expiresAt.getTime() <= now.getTime()) {
           throw reasonError("BAD_REQUEST", "EXPIRY_IN_PAST", "Expiry must be in the future.");
@@ -172,6 +182,9 @@ export const mcpTokensRouter = {
         withUserCredentialTransaction(userId, async (tx) => {
           if (!(await hasLiveSession(tx, userId, context.session.session.id))) {
             throw new ORPCError("UNAUTHORIZED");
+          }
+          if (scopes.includes(MCP_ADMIN_SCOPE) && !(await hasLiveMcpAdminAuthority(tx, userId))) {
+            throw new ORPCError("FORBIDDEN");
           }
           const active = await tx.mcpAgentToken.count({ where: activeWhere(userId, now) });
           if (active >= MCP_TOKEN_MAX_ACTIVE_PER_USER) {
@@ -188,7 +201,8 @@ export const mcpTokensRouter = {
               lookupPrefix: minted.lookupPrefix,
               secretDigest: minted.secretDigest,
               expiresAt,
-              ...flags(input.allowPropose, input.autoApprove),
+              scopes,
+              ...flags(scopes.includes("mcp:propose") && input.allowPropose, input.autoApprove),
             },
             select: mcpTokenSelect,
           });
@@ -235,7 +249,8 @@ export const mcpTokensRouter = {
           ...(input.name !== undefined ? { name: input.name } : {}),
           ...(changesFlags
             ? flags(
-                input.allowPropose ?? current.allowPropose,
+                current.scopes.includes("mcp:propose") &&
+                  (input.allowPropose ?? current.allowPropose),
                 input.autoApprove ?? current.autoApprove,
               )
             : {}),
@@ -293,6 +308,12 @@ export const mcpTokensRouter = {
           if (!(await hasLiveSession(tx, userId, context.session.session.id))) {
             throw new ORPCError("UNAUTHORIZED");
           }
+          if (
+            current.scopes.includes(MCP_ADMIN_SCOPE) &&
+            !(await hasLiveMcpAdminAuthority(tx, userId))
+          ) {
+            throw new ORPCError("FORBIDDEN");
+          }
           // Revoke only the live row exactly as it was read (name and flags are
           // copied from that read); a concurrent revoke, rotation, rename or
           // flag change makes this a no-op and the rotation stops.
@@ -322,6 +343,7 @@ export const mcpTokensRouter = {
               lookupPrefix: minted.lookupPrefix,
               secretDigest: minted.secretDigest,
               expiresAt: current.expiresAt,
+              scopes: current.scopes,
               ...flags(current.allowPropose, current.autoApprove),
             },
             select: mcpTokenSelect,

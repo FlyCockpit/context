@@ -1,3 +1,5 @@
+import { MCP_LEGACY_SCOPE } from "@cockpit-context/auth/mcp-config";
+
 /**
  * Safe `/mcp` error responses and the sanitized log line (ported from
  * ws-model-proxy's `mcp/errors.ts`).
@@ -69,6 +71,13 @@ export function mcpUnauthorizedResponse({
   ].join(", ");
   return jsonResponse(401, jsonRpcError(AUTHORIZATION_ERROR_JSONRPC_CODE, "Unauthorized"), {
     "WWW-Authenticate": `Bearer ${params}`,
+  });
+}
+
+/** The verified OAuth token carries no scope for this MCP resource. */
+export function mcpInsufficientScopeResponse(resourceUrl: string): Response {
+  return jsonResponse(403, jsonRpcError(AUTHORIZATION_ERROR_JSONRPC_CODE, "Forbidden"), {
+    "WWW-Authenticate": `Bearer error="insufficient_scope", resource_metadata="${quoteAuthParam(mcpResourceMetadataUrl(resourceUrl))}", scope="${MCP_LEGACY_SCOPE}"`,
   });
 }
 

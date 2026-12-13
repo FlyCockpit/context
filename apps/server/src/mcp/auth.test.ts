@@ -41,6 +41,7 @@ const identity: McpIdentity = {
   userId: "user-a",
   credential: { kind: "agent_token", tokenId: "tok-1" },
   label: "Claude Code",
+  scopes: ["mcp:read", "mcp:propose"],
   allowPropose: true,
   autoApprove: false,
 };
@@ -132,6 +133,7 @@ describe("createMcpRequestHandler", () => {
     expect(response.headers.get("www-authenticate")).toContain(
       `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp"`,
     );
+    expect(response.headers.get("www-authenticate")).toContain('scope="mcp"');
     expect(transport.fetch).not.toHaveBeenCalled();
   });
 

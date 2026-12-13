@@ -5,7 +5,6 @@ import {
   claudeTokenCommand,
   codexOAuthCommand,
   codexTokenCommand,
-  consentCapabilities,
   expiryFromChoice,
   hostLabel,
   mcpJsonConfig,
@@ -40,30 +39,6 @@ describe("normalizeFlags", () => {
       allowPropose: true,
       autoApprove: true,
     });
-  });
-});
-
-describe("consentCapabilities", () => {
-  it("never claims less than the chosen flags grant", () => {
-    expect(consentCapabilities({ allowPropose: false, autoApprove: false })).toEqual([
-      "list",
-      "ask",
-    ]);
-    expect(consentCapabilities({ allowPropose: true, autoApprove: false })).toEqual([
-      "list",
-      "ask",
-      "propose",
-    ]);
-    expect(consentCapabilities({ allowPropose: true, autoApprove: true })).toEqual([
-      "list",
-      "ask",
-      "autoAdd",
-    ]);
-    // Auto-approve without proposing grants nothing extra (normalizeFlags).
-    expect(consentCapabilities({ allowPropose: false, autoApprove: true })).toEqual([
-      "list",
-      "ask",
-    ]);
   });
 });
 

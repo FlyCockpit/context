@@ -18,7 +18,8 @@ vi.mock("@cockpit-context/db", async () => {
   return { default: mockDeep() };
 });
 vi.mock("@cockpit-context/runs", () => ({ getRunEngine: vi.fn() }));
-vi.mock("@cockpit-context/api/lib/packages", () => ({
+vi.mock("@cockpit-context/api/lib/packages", async (original) => ({
+  ...(await original<typeof import("@cockpit-context/api/lib/packages")>()),
   consumePackageWriteBudget: vi.fn(),
   ecosystemSchema: z.enum(["npm", "pypi", "cargo", "go", "git"]),
   insertPackage: vi.fn(),
@@ -37,6 +38,7 @@ function identity(overrides: Partial<McpIdentity> = {}): McpIdentity {
     userId: "user-a",
     credential: { kind: "agent_token", tokenId: "tok-1" },
     label: "Claude Code",
+    scopes: ["mcp:read", "mcp:propose"],
     allowPropose: true,
     autoApprove: false,
     ...overrides,
@@ -53,6 +55,7 @@ function dispatch(overrides: Partial<McpIdentity> = {}): McpToolDispatch {
 
 const echoTool = defineTool({
   name: "echo",
+  scope: "mcp:read",
   description: "test",
   input: z.object({ text: z.string().max(5) }),
   run: async (input, ctx) => ({ text: input.text, user: ctx.identity.userId }),

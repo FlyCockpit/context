@@ -2,9 +2,7 @@ import { DEFAULT_LOCALE, type Locale } from "@cockpit-context/config/locales";
 
 /**
  * Pure MCP OAuth configuration (docs/mcp.md), ported from
- * ws-model-proxy's `mcp-config.ts` without its READ/FULL levels: Cockpit Context has one
- * capability level, plus the per-connection `allowPropose` / `autoApprove`
- * flags recorded on `McpGrant`.
+ * ws-model-proxy's `mcp-config.ts`. Each tool requires an explicit capability.
  *
  * Everything is derived from `BETTER_AUTH_URL` and named constants, never
  * new env vars: one canonical MCP resource (`<origin>/mcp`), the issuer
@@ -24,23 +22,19 @@ export const MCP_REFRESH_RETRY_WINDOW_SECONDS = 30;
 /** Client ID Metadata Documents, pinned to the MCP 2026-07-28 profile. */
 export const MCP_METADATA_PROFILE = "mcp-2026-07-28";
 
-/**
- * The one resource scope: "use Cockpit Context's MCP tools as me". Cockpit Context has a single
- * capability level; what a connection may additionally do (propose packages,
- * auto-approve) is a per-grant flag the person sets on the consent page,
- * never a scope a client can ask for.
- */
-export const MCP_RESOURCE_SCOPE = "mcp";
+/** Existing OAuth clients can still use the original non-admin scope. */
+export const MCP_LEGACY_SCOPE = "mcp";
+export const MCP_DEFAULT_SCOPES = ["mcp:read", "mcp:propose"] as const;
+export const MCP_ADMIN_SCOPE = "mcp:admin";
+export const MCP_TOOL_SCOPES = [...MCP_DEFAULT_SCOPES, MCP_ADMIN_SCOPE] as const;
+export type McpScope = (typeof MCP_TOOL_SCOPES)[number];
 
-/** Every scope this server can mint. */
-export const MCP_SCOPES = [MCP_RESOURCE_SCOPE, "offline_access"] as const;
+export const MCP_SCOPES = [...MCP_TOOL_SCOPES, MCP_LEGACY_SCOPE, "offline_access"] as const;
 
-/** The resource scopes: `scopes_supported` in the protected-resource metadata and the challenge. */
-export const MCP_RESOURCE_SCOPES = [MCP_RESOURCE_SCOPE] as const;
-
-/** Registration ceiling: the scopes a dynamically registered client gets. */
+/** Admin must be requested at client registration and explicitly approved by an admin. */
 export const MCP_CLIENT_REGISTRATION_DEFAULT_SCOPES = [
-  MCP_RESOURCE_SCOPE,
+  MCP_LEGACY_SCOPE,
+  ...MCP_DEFAULT_SCOPES,
   "offline_access",
 ] as const;
 
@@ -77,7 +71,10 @@ export function parseMcpScopes(scope: string | readonly string[] | null | undefi
   return [...new Set(scope ?? [])];
 }
 
-/** Whether a presented scope set carries the MCP resource scope. */
-export function mcpScopesAllow(scope: string | readonly string[] | null | undefined): boolean {
-  return parseMcpScopes(scope).includes(MCP_RESOURCE_SCOPE);
+/** Interpret only the supported MCP scopes. The legacy scope never expands to admin. */
+export function mcpToolScopes(scopes: readonly string[]): McpScope[] {
+  const legacy = scopes.includes(MCP_LEGACY_SCOPE);
+  return MCP_TOOL_SCOPES.filter(
+    (scope) => scopes.includes(scope) || (legacy && scope !== MCP_ADMIN_SCOPE),
+  );
 }

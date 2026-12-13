@@ -117,14 +117,15 @@
       "y1": "1 año",
       "never": "Nunca"
     },
+    "scopes": {
+      "legend": "Permisos de las herramientas",
+      "read": "Consultar dependencias y hacer preguntas",
+      "propose": "Proponer paquetes",
+      "admin": "Administrar el catálogo y las operaciones"
+    },
     "flags": {
-      "legend": "Qué puede hacer este agente",
-      "allowPropose": "Permitir que este agente proponga paquetes",
       "allowProposeShort": "Puede proponer paquetes",
-      "allowProposeHint": "Puede pedirte que agregues un paquete que necesita. Cada propuesta te espera en la página de Propuestas.",
-      "autoApprove": "Aprobar sus propuestas automáticamente",
       "autoApproveShort": "Aprobar propuestas automáticamente",
-      "autoApproveHint": "Sus propuestas se vuelven paquetes sin esperarte. Los paquetes que necesitan una llave SSH siempre esperan.",
       "saved": "Guardado",
       "saveFailed": "No se pudo guardar ese cambio. Inténtalo de nuevo.",
       "rowLabel": "{{flag}}: {{name}}"

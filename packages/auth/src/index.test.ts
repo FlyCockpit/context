@@ -1008,6 +1008,7 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
       expect(await fixture.current.api.getSession({ headers: fixture.cookies[0] })).toBeNull();
       sessionsInGap = fixture.memory.session?.filter((row) => row.userId === fixture.userId).length;
       outcome = await issueMcpGrantClaims({
+        scopes: ["mcp"],
         grantType: "authorization_code",
         userId: fixture.userId,
         sessionId: priorSessionId,
@@ -1219,6 +1220,7 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
         createdAt: new Date(),
         updatedAt: new Date(),
         lastUsedAt: new Date(),
+        scopes: ["mcp:read", "mcp:propose"],
         allowPropose: true,
         autoApprove: false,
         expiresAt: null,
@@ -1234,6 +1236,7 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
         createdAt: new Date(),
         updatedAt: new Date(),
         lastUsedAt: new Date(),
+        scopes: ["mcp:read", "mcp:propose"],
         allowPropose: true,
         autoApprove: false,
         revokedAt: null as Date | null,

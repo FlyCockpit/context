@@ -1,13 +1,13 @@
 import { beforeEach, expect, it, type MockInstance, vi } from "vitest";
 
 vi.mock("@cockpit-context/db", async () => {
-  const { mockDeep } = await import("vitest-mock-extended");
-  return { default: mockDeep<typeof import("@cockpit-context/db").default>() };
+  const { createMockContext } = await import("../../test-utils/src/index");
+  return { default: createMockContext().db };
 });
 const { default: prisma } = await import("@cockpit-context/db");
 const db = prisma as unknown as { appSetting: { findMany: MockInstance } };
 const { invalidateForceTwoFactorSettingsCache, isForcedTwoFactorEnabledForRole } = await import(
-  "./two-factor-policy"
+  "./server-two-factor-policy"
 );
 beforeEach(() => {
   vi.clearAllMocks();

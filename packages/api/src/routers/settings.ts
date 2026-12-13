@@ -1,4 +1,8 @@
 import {
+  FORCE_2FA_SETTING_KEYS,
+  invalidateForceTwoFactorSettingsCache,
+} from "@cockpit-context/auth/server-two-factor-policy";
+import {
   hasAnyAdmin,
   invalidateSignupAvailabilityCache,
 } from "@cockpit-context/auth/signup-availability";
@@ -16,13 +20,8 @@ import { isEmailConfigured } from "@cockpit-context/mailer";
 import { getLspStatus } from "@cockpit-context/runs";
 import { ORPCError } from "@orpc/server";
 import { z } from "zod";
-
 import { adminOr404Procedure, authenticatedProcedure } from "../index";
 import { cockpitContextRateBudgets } from "../lib/rate-budgets";
-import {
-  FORCE_2FA_SETTING_KEYS,
-  invalidateForceTwoFactorSettingsCache,
-} from "../lib/two-factor-policy";
 
 const WRITABLE_SETTING_KEYS = [...FORCE_2FA_SETTING_KEYS, SIGNUP_OPEN_SETTING_KEY] as const;
 // Leak-prevention boundary: only keys listed here are exposed to clients via getAll; future settings must be explicitly opted in.

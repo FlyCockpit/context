@@ -46,6 +46,7 @@ function identity(overrides: Partial<McpIdentity> = {}): McpIdentity {
     userId: "user-a",
     credential: { kind: "oauth", grantId: "grant-1", clientId: "client-1" },
     label: "Claude Code",
+    scopes: ["mcp:read", "mcp:propose"],
     allowPropose: true,
     autoApprove: false,
     ...overrides,

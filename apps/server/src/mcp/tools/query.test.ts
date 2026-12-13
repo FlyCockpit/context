@@ -72,6 +72,7 @@ const identity: McpIdentity = {
   userId: "user-a",
   credential: { kind: "agent_token", tokenId: "tok-1" },
   label: "Claude Code",
+  scopes: ["mcp:read", "mcp:propose"],
   allowPropose: true,
   autoApprove: false,
 };

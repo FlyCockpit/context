@@ -46,6 +46,9 @@
     "./signup-policy": {
       "default": "./src/signup-policy.ts"
     },
+    "./server-two-factor-policy": {
+      "default": "./src/server-two-factor-policy.ts"
+    },
     "./two-factor-policy": {
       "default": "./src/two-factor-policy.ts"
     },

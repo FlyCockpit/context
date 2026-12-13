@@ -1,5 +1,6 @@
 import prisma, { type Prisma } from "@cockpit-context/db";
-import { lockUserCredentials } from "./ban.js";
+import { isUserBanned, lockUserCredentials } from "./ban.js";
+import { adminUserFailure } from "./server-two-factor-policy.js";
 
 /**
  * Which OAuth MCP access a revocation ends: one generation (the user, client
@@ -67,6 +68,22 @@ export async function hasLiveSession(
       select: { id: true },
     })) != null
   );
+}
+
+/** Read while holding the issuance lock when minting a standing admin credential. */
+export async function hasLiveMcpAdminAuthority(db: Prisma.TransactionClient, userId: string) {
+  const user = await db.user.findUnique({
+    where: { id: userId },
+    select: {
+      role: true,
+      banned: true,
+      banExpires: true,
+      emailVerified: true,
+      twoFactorEnabled: true,
+      createdAt: true,
+    },
+  });
+  return user !== null && !isUserBanned(user) && (await adminUserFailure(user, db)) === null;
 }
 
 /** Idempotent; failed transactions roll back completely and are safe to retry. */

@@ -738,7 +738,13 @@ const MAX_CHECKOUTS_PER_REPOSITORY = 10_000;
  */
 export async function deleteRepository(
   repositoryId: string,
-  options: { force?: boolean; lockWaitMs?: number } = {},
+  options: {
+    force?: boolean;
+    lockWaitMs?: number;
+    signal?: AbortSignal;
+    /** Called under the repository lock before starting removal. */
+    authorize?: () => Promise<void>;
+  } = {},
   deps: GitLayerDeps = {},
 ): Promise<{ freedBytes: bigint }> {
   return withLock(
@@ -765,6 +771,8 @@ export async function deleteRepository(
         select: { id: true },
         take: MAX_CHECKOUTS_PER_REPOSITORY,
       });
+      await options.authorize?.();
+      options.signal?.throwIfAborted();
       await notifyCheckoutRemoval(doomed.map((row) => row.id));
       // Renamed away in one step each; the files go in the background (./paths.ts).
       await moveToTrash(repositoryCheckoutsDir(repositoryId));
@@ -773,7 +781,7 @@ export async function deleteRepository(
       notifyRepositoryChange(repositoryId, "deleted");
       return { freedBytes: repo.diskBytes + (checkouts._sum.diskBytes ?? 0n) };
     },
-    undefined,
+    options.signal,
     options.lockWaitMs === undefined ? {} : { waitMs: options.lockWaitMs },
   );
 }

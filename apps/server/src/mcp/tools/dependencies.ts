@@ -153,6 +153,7 @@ export async function findOwnedPackage(
 
 export const listDependenciesTool = defineTool({
   name: "list_dependencies",
+  scope: "mcp:read",
   description: [
     "List the dependencies this Cockpit Context user has set up for investigation.",
     "Call this first: the `identifier` of each entry (for example `npm:@tanstack/react-query`) is what query_dependency takes.",
