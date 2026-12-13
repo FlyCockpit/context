@@ -582,7 +582,6 @@ function checkPasswordPepper() {
               WHEN split_part(password, ':', 2) = $2 THEN 'previous'
               ELSE 'unknown-key' END
             WHEN password LIKE 'pw1:%' THEN 'invalid-envelope'
-            WHEN password ~ '^[0-9a-f]{32}:[0-9a-f]{128}$' THEN 'legacy'
             ELSE 'malformed' END AS kind,
             CASE WHEN password ~ '${envelopePattern}'
               THEN split_part(password, ':', 2) ELSE '' END AS fingerprint
@@ -612,7 +611,6 @@ function checkPasswordPepper() {
   const counts = {
     current: 0,
     previous: 0,
-    legacy: 0,
     malformed: 0,
     "invalid-envelope": 0,
     "unknown-key": 0,
@@ -648,7 +646,7 @@ function checkPasswordPepper() {
     });
     return;
   }
-  const detail = `ok (key fp ${fingerprint}); current ${counts.current}, previous ${counts.previous}, legacy ${counts.legacy}, malformed ${counts.malformed}, unknown ${counts["unknown-key"]}, invalid envelopes ${counts["invalid-envelope"]}; authenticity is checked at server start`;
+  const detail = `ok (key fp ${fingerprint}); current ${counts.current}, previous ${counts.previous}, malformed ${counts.malformed}, unknown ${counts["unknown-key"]}, invalid envelopes ${counts["invalid-envelope"]}; authenticity is checked at server start`;
   if (counts["unknown-key"] > 0) {
     const error = new PasswordPepperKeyError(counts["unknown-key"], unknown.sort(), [
       fingerprint,
@@ -668,8 +666,6 @@ function checkPasswordPepper() {
     hints.push(
       `${counts.previous} hashes still under previous key ${previousFingerprint}; keep BETTER_AUTH_SECRET_PREVIOUS set and restart all servers to re-wrap`,
     );
-  if (counts.legacy > 0)
-    hints.push(`${counts.legacy} hashes not yet sealed; the next server start seals them`);
   if (counts.malformed > 0)
     hints.push(
       `${counts.malformed} malformed password values; run pnpm auth:pepper:reset-unusable`,

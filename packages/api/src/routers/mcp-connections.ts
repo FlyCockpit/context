@@ -6,7 +6,6 @@ import {
 import prisma, { type Prisma } from "@cockpit-context/db";
 import { z } from "zod";
 import { protectedProcedure } from "../index";
-import { pruneArchiveUndoCredentials } from "../lib/archive-undo-credentials";
 import { reasonError } from "../lib/domain-errors";
 import { findOwnedOrThrow } from "../lib/ownership";
 import { cursorPage, cursorPageInput, pageTake, withCursor } from "../lib/pagination";
@@ -143,11 +142,6 @@ export const mcpConnectionsRouter = {
         )) {
           await write;
         }
-        await pruneArchiveUndoCredentials(tx, userId, {
-          mcpGrantId: grant.id,
-          clientId: grant.clientId,
-          referenceId: grant.referenceId,
-        });
       });
       return { ok: true as const };
     }),

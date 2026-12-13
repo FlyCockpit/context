@@ -16,10 +16,8 @@
  *
  * Why any of them need it: the admin plugin only rejects a banned user when a
  * session is CREATED (`session.create.before`). It never re-checks on
- * `getSession`, and with the 60s cookie cache an already-issued session keeps
- * working for up to a minute after a ban. Credentials that are not sessions at
- * all — MCP API tokens and OAuth access tokens — are never re-checked by the
- * plugin on any request. `users.archive` therefore sets `banned`, deletes
+ * `getSession`. The app also checks the ban when resolving MCP API tokens and
+ * OAuth access tokens. `users.archive` therefore sets `banned`, deletes
  * sessions and revokes every MCP token and OAuth connection, and these gates
  * close the remaining windows.
  */
@@ -30,14 +28,6 @@ export function isUserBanned(user: {
   if (!user.banned) return false;
   // A lapsed temporary ban is not a ban. `banExpires: null` on a banned user
   // means permanent — that is what `users.archive` writes.
-  //
-  // `banExpires` is accepted as a string as well as a Date, and that is not
-  // defensive padding: on a Better-Auth cookie-cache HIT the session user is
-  // revived from base64(JSON) and only `createdAt`/`updatedAt` are re-hydrated
-  // into Dates (`better-auth/dist/api/routes/session.mjs:110-114`), so
-  // `banExpires` arrives as an ISO string. Calling `.getTime()` on it throws a
-  // TypeError, which — for a LAPSED ban, where the correct answer is "allow" —
-  // turned a legitimate admin's request into a 500 until the cache expired.
   const expiresAt = user.banExpires ? new Date(user.banExpires).getTime() : null;
   // An unparseable value is treated as "no expiry", i.e. still banned. Failing
   // closed is right: this predicate only ever gates access.
@@ -52,14 +42,6 @@ export function isUserBanned(user: {
  * listener does it (packages/api/src/routers/users.ts). `session-revocation`:
  * password recovery; closes streams and MCP exchanges without stopping runs.
  */
-/** Verification identifier prefix holding an admin archive-undo snapshot. */
-export const ARCHIVE_UNDO_IDENTIFIER_PREFIX = "archive-undo:";
-
-/** Verification identifier for one user's pending admin archive-undo record. */
-export function archiveUndoIdentifier(userId: string): string {
-  return `${ARCHIVE_UNDO_IDENTIFIER_PREFIX}${userId}`;
-}
-
 /** Acquires the per-user credential advisory lock on an open transaction client. */
 export function lockUserCredentials(
   tx: {

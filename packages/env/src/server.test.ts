@@ -126,7 +126,7 @@ describe("shared env — DATABASE_POOL_MAX", () => {
     expect(mod.env.DATABASE_POOL_MAX).toBe(25);
   });
 
-  it("rejects a pool of 2 or 1 because nested auth locks need a work connection", async () => {
+  it("rejects a pool below the configured minimum of 3", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     await expect(importServerEnv({ DATABASE_POOL_MAX: "2" })).rejects.toThrow();
     await expect(importServerEnv({ DATABASE_POOL_MAX: "1" })).rejects.toThrow();

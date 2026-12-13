@@ -144,7 +144,7 @@ async function passwordSignInRaceCheck() {
   assert.equal(process.env.DATABASE_POOL_MAX, "3");
   const [{ auth }, { handlePasswordAuthRequest }, links, { default: prisma }] = await Promise.all([
     import("../packages/auth/src/index.ts"),
-    import("../packages/auth/src/password-auth-handler.ts"),
+    import("../packages/auth/src/password-sign-in-fence.ts"),
     import("../packages/auth/src/password-reset-links.ts"),
     import("../packages/db/src/index.ts"),
   ]);
@@ -421,18 +421,14 @@ async function inviteRaceCheck() {
   assert.equal(process.env.DATABASE_POOL_MAX, "3");
   const [
     { auth },
-    { handlePasswordAuthRequest },
+    { handlePasswordAuthRequest, withPasswordSignInFence },
     links,
-    { createSetPasswordToken },
-    { withPasswordSignInFence },
     { default: prisma },
     { loadPg },
   ] = await Promise.all([
     import("../packages/auth/src/index.ts"),
-    import("../packages/auth/src/password-auth-handler.ts"),
-    import("../packages/auth/src/password-reset-links.ts"),
-    import("../packages/auth/src/invite-verification.ts"),
     import("../packages/auth/src/password-sign-in-fence.ts"),
+    import("../packages/auth/src/password-reset-links.ts"),
     import("../packages/db/src/index.ts"),
     import("./db/lib/prisma.mjs"),
   ]);
@@ -470,7 +466,7 @@ async function inviteRaceCheck() {
     // users.mintSetPasswordLink is private. Use its existing token primitive
     // with its real setup lock and transaction-bound writer; no API authority.
     const token = await links.withCredentialSetupLock(user.id, (tx) =>
-      createSetPasswordToken(
+      links.createSetPasswordToken(
         {
           createVerificationValue: (data) => tx.verification.create({ data, select: { id: true } }),
         },
@@ -946,7 +942,7 @@ async function adminPluginGateCheck() {
     import("../packages/db/src/index.ts"),
     import("../apps/server/src/better-auth-admin-gate.ts"),
     import("../packages/api/src/routers/users.ts"),
-    import("../packages/auth/src/password-auth-handler.ts"),
+    import("../packages/auth/src/password-sign-in-fence.ts"),
   ]);
   const serverRequire = createRequire(new URL("../apps/server/package.json", import.meta.url));
   const apiRequire = createRequire(new URL("../packages/api/package.json", import.meta.url));

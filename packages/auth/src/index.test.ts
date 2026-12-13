@@ -116,82 +116,74 @@ afterEach(() => {
 });
 
 describe("production auth wiring", () => {
-  it.each(["reset", "quarantine"])(
-    "%s closes a stream admitted during the final session sweep before later output",
-    async (operation) => {
-      let finishSweep = () => {};
-      let sweepEntered = () => {};
-      const entered = new Promise<void>((resolve) => {
-        sweepEntered = resolve;
+  it("closes a stream admitted during the final reset session sweep before later output", async () => {
+    let finishSweep = () => {};
+    let sweepEntered = () => {};
+    const entered = new Promise<void>((resolve) => {
+      sweepEntered = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      finishSweep = resolve;
+    });
+    const user = {
+      id: "u-gap",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      name: "Gap",
+      email: "gap@example.test",
+      emailVerified: true,
+      image: null,
+      role: "user",
+      locale: "en-US",
+      banned: false,
+      banReason: null,
+      banExpires: null,
+      twoFactorEnabled: false,
+      operationalAlerts: true,
+    };
+    const session = {
+      id: "gap-session",
+      userId: user.id,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+      token: "gap-token",
+      ipAddress: null,
+      userAgent: null,
+      impersonatedBy: null,
+    };
+    db.user.findUnique.mockResolvedValue(user);
+    db.session.findFirst.mockResolvedValue(session);
+    (db.session.deleteMany as MockInstance).mockImplementation(async () => {
+      sweepEntered();
+      await held;
+      db.session.findFirst.mockResolvedValue(null);
+      return { count: 1 };
+    });
+    db.account.updateMany.mockResolvedValue({ count: 1 });
+    const reset = auth.options.emailAndPassword?.onPasswordReset;
+    if (!reset) throw new Error("Missing password reset hook");
+    const recovery = reset({ user });
+    await entered;
+    const stream = await openLiveStream("u-gap", "gap-session");
+    try {
+      expect(stream.signal.aborted).toBe(false);
+      finishSweep();
+      await recovery;
+      expect(stream.signal.aborted).toBe(true);
+      expect(() => stream.assertOpen()).toThrow();
+      // A pending snapshot/output is refused as well as buffered yields.
+      await expect(stream.untilBanned(new Promise(() => {}))).rejects.toMatchObject({
+        code: "UNAUTHORIZED",
       });
-      const held = new Promise<void>((resolve) => {
-        finishSweep = resolve;
+      await expect(openLiveStream("u-gap", "gap-session")).rejects.toMatchObject({
+        code: "UNAUTHORIZED",
       });
-      const user = {
-        id: "u-gap",
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        name: "Gap",
-        email: "gap@example.test",
-        emailVerified: true,
-        image: null,
-        role: "user",
-        locale: "en-US",
-        banned: false,
-        banReason: null,
-        banExpires: null,
-        twoFactorEnabled: false,
-        operationalAlerts: true,
-      };
-      const session = {
-        id: "gap-session",
-        userId: user.id,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        expiresAt: new Date(Date.now() + 60_000),
-        token: "gap-token",
-        ipAddress: null,
-        userAgent: null,
-        impersonatedBy: null,
-      };
-      db.user.findUnique.mockResolvedValue(user);
-      db.session.findFirst.mockResolvedValue(session);
-      (db.session.deleteMany as MockInstance).mockImplementation(async () => {
-        sweepEntered();
-        await held;
-        db.session.findFirst.mockResolvedValue(null);
-        return { count: 1 };
-      });
-      db.account.updateMany.mockResolvedValue({ count: 1 });
-      const reset = auth.options.emailAndPassword?.onPasswordReset;
-      if (!reset) throw new Error("Missing password reset hook");
-      const recovery =
-        operation === "reset"
-          ? reset({ user })
-          : (await import("./credential-revocation")).quarantineUntrustedPasswordWrite("u-gap", {
-              hash: async () => "unusable-peppered-hash",
-            });
-      await entered;
-      const stream = await openLiveStream("u-gap", "gap-session");
-      try {
-        expect(stream.signal.aborted).toBe(false);
-        finishSweep();
-        await recovery;
-        expect(stream.signal.aborted).toBe(true);
-        expect(() => stream.assertOpen()).toThrow();
-        // A pending snapshot/output is refused as well as buffered yields.
-        await expect(stream.untilBanned(new Promise(() => {}))).rejects.toMatchObject({
-          code: "UNAUTHORIZED",
-        });
-        await expect(openLiveStream("u-gap", "gap-session")).rejects.toMatchObject({
-          code: "UNAUTHORIZED",
-        });
-      } finally {
-        finishSweep();
-        stream.release();
-      }
-    },
-  );
+    } finally {
+      finishSweep();
+      stream.release();
+    }
+  });
   it("uses the pepper for hashing and verifying passwords", () => {
     expect(auth.options.emailAndPassword?.password?.hash).toBe(passwordPepper.hash);
     expect(auth.options.emailAndPassword?.password?.verify).toBe(passwordPepper.verify);
@@ -246,7 +238,7 @@ function headersOf(headers: Headers) {
 }
 
 /** Auth adapter IO stays in memory; direct credential writes use the Prisma mock above. */
-async function resetFixture(onResetHash: () => void | Promise<void> = () => {}) {
+async function resetFixture(onResetHash: () => void | Promise<void> = () => {}, withCache = false) {
   const memory: Record<string, Record<string, unknown>[]> = {
     user: [],
     session: [],
@@ -333,8 +325,9 @@ async function resetFixture(onResetHash: () => void | Promise<void> = () => {}) 
     database: createCredentialSetupAdapter({ emailConfigured: true }),
     logger: { disabled: true },
     rateLimit: { enabled: false },
-    // Exercise the write guard against previously issued signed cache cookies.
-    session: { ...auth.options.session, cookieCache: { enabled: true, maxAge: 60 } },
+    session: withCache
+      ? { ...auth.options.session, cookieCache: { enabled: true, maxAge: 60 } }
+      : auth.options.session,
     hooks: auth.options.hooks,
     plugins: [
       twoFactor({
@@ -377,6 +370,13 @@ async function resetFixture(onResetHash: () => void | Promise<void> = () => {}) 
       expect(inCredentialTransaction).toBe(true);
       const sql = strings.join("?");
       if (sql.includes("pg_advisory_xact_lock")) return 1;
+      if (sql.includes('UPDATE "user"')) {
+        const user = memory.user?.find((row) => row.id === values[0] && row.banned === true);
+        if (!user) return 0;
+        if (!(user.updatedAt instanceof Date)) throw new Error("Expected an account revision");
+        user.updatedAt = new Date(Math.max(Date.now(), user.updatedAt.getTime() + 1));
+        return 1;
+      }
       // This set-based deletion uses portable SQL: execute the actual statement
       // in SQLite memory rather than duplicating its predicates in a mock.
       const verificationDb = new DatabaseSync(":memory:");
@@ -523,7 +523,7 @@ function expectCredentialRevocation(userId: string) {
   ]) {
     expect(write).toHaveBeenCalledWith({ where: { userId } });
   }
-  expect(db.$transaction).toHaveBeenCalledTimes(5);
+  expect(db.$transaction).toHaveBeenCalledTimes(4);
 }
 
 describe("password reset revocation", { timeout: 30_000 }, () => {
@@ -614,7 +614,7 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
 
   it("announces completed reset once while inside the password-write lock", async () => {
     const fixture = await resetFixture();
-    const { handlePasswordAuthRequest } = await import("./password-auth-handler");
+    const { handlePasswordAuthRequest } = await import("./password-sign-in-fence");
     const { passwordWriteLockHeld } = await import("./password-write-lock");
     (db.verification.findFirst as MockInstance).mockImplementation(
       async ({ where }: { where: { identifier: string } }) =>
@@ -762,7 +762,7 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
   it.each(["revoked", "expired"])(
     "production reads immediately refuse a %s session with a previously issued cache cookie",
     async (state) => {
-      const { cookies, memory, userId } = await resetFixture();
+      const { cookies, memory, userId } = await resetFixture(undefined, true);
       const productionRead = betterAuth({
         secret: "test-secret-that-is-long-enough-for-better-auth-0123456789",
         baseURL: "http://localhost:3000",
@@ -791,53 +791,6 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
     },
   );
 
-  it.each(["revoked", "expired"])("blocks a %s session's cache renewal chain", async (state) => {
-    const start = new Date("2026-11-26T12:00:00Z");
-    vi.useFakeTimers({ toFake: ["Date"], now: start });
-    const { current, cookies, memory, userId, reset } = await resetFixture();
-    const update = (headers: Headers) =>
-      current.handler(
-        new Request("http://localhost:3000/api/auth/update-user", {
-          method: "POST",
-          headers: {
-            cookie: headers.get("cookie") ?? "",
-            origin: "http://localhost:3000",
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({ name: "Renewed" }),
-        }),
-      );
-    // Control: the real pinned endpoint renews a live session's cache.
-    vi.setSystemTime(new Date(start.getTime() + 10_000));
-    const live = await update(cookies[0]!);
-    expect(live.status).toBe(200);
-    expect(live.headers.getSetCookie()).toEqual(
-      expect.arrayContaining([expect.stringMatching(/session_data=.+;.*Max-Age=60/i)]),
-    );
-    if (state === "revoked") await reset();
-    else
-      for (const row of memory.session ?? []) {
-        if (row.userId === userId) row.expiresAt = new Date(start.getTime() + 20_000);
-      }
-    vi.setSystemTime(new Date(start.getTime() + 45_000));
-    expect(await current.api.getSession({ headers: cookies[0] })).toMatchObject({
-      user: { id: userId },
-    });
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const response = await update(cookies[0]!);
-      expect(response.status).toBe(401);
-      const cleared = response.headers.getSetCookie();
-      for (const name of ["session_token", "session_data"]) {
-        expect(cleared).toEqual(
-          expect.arrayContaining([expect.stringMatching(new RegExp(`${name}=;.*Max-Age=0`, "i"))]),
-        );
-      }
-      expect(cleared.some((cookie) => /session_data=[^;]+;/.test(cookie))).toBe(false);
-    }
-    vi.setSystemTime(new Date(start.getTime() + 60_001));
-    expect(await current.api.getSession({ headers: cookies[0] })).toBeNull();
-  });
-
   it("fails closed on an authoritative session lookup error before renewing cookies or writing", async () => {
     const { current, cookies, memory, userId } = await resetFixture();
     const context = await current.$context;
@@ -856,7 +809,7 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
         body: JSON.stringify({ name: "Attacker" }),
       }),
     );
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(401);
     expect(response.headers.getSetCookie()).toEqual([]);
     expect(memory.user?.find((row) => row.id === userId)).toEqual(before);
   });
@@ -1020,6 +973,23 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
     },
   );
 
+  it("advances an archived user's revision before spending a reset link", async () => {
+    const archiveRevision = new Date();
+    const fixture = await resetFixture(() => {
+      const user = fixture.memory.user?.find((row) => row.id === fixture.userId);
+      expect(user?.banned).toBe(true);
+      if (!(user?.updatedAt instanceof Date)) throw new Error("Missing account revision");
+      expect(user.updatedAt.getTime()).toBeGreaterThan(archiveRevision.getTime());
+    });
+    const user = fixture.memory.user?.find((row) => row.id === fixture.userId);
+    if (!user) throw new Error("Missing user fixture");
+    user.banned = true;
+    user.updatedAt = archiveRevision;
+
+    await expect(fixture.reset()).resolves.toMatchObject({ status: true });
+    expect(fixture.memory.user?.find((row) => row.id === fixture.userId)?.banned).toBe(true);
+  });
+
   it("refuses a gap mint after pre-sweep even when the post-sweep fails", async () => {
     const { issueMcpGrantClaims } = await import("./mcp-grant");
     let grant: Record<string, unknown> | null = null;
@@ -1030,17 +1000,17 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
     });
     let outcome: unknown;
     let sessionsInGap: unknown;
+    let priorSessionId: string | undefined;
     const fixture = await resetFixture(async () => {
-      // Real Better Auth hashes after the pre-sweep has released its lock,
-      // before its own session deletion. The attacker still holds a signed cache.
+      // Better Auth hashes after the committed pre-sweep. Credential issuance
+      // must also reject a session identity resolved before the sweep.
       expect(db.mcpAgentToken.updateMany).toHaveBeenCalledTimes(1);
-      const cached = await fixture.current.api.getSession({ headers: fixture.cookies[0] });
-      expect(cached?.user.id).toBe(fixture.userId);
+      expect(await fixture.current.api.getSession({ headers: fixture.cookies[0] })).toBeNull();
       sessionsInGap = fixture.memory.session?.filter((row) => row.userId === fixture.userId).length;
       outcome = await issueMcpGrantClaims({
         grantType: "authorization_code",
         userId: fixture.userId,
-        sessionId: cached?.session.id,
+        sessionId: priorSessionId,
         clientId: "client",
         secret: "test-credential-gap-secret-0123456789",
       }).then(
@@ -1049,6 +1019,9 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
       );
       db.mcpAgentToken.updateMany.mockRejectedValue(new RangeError("post-sweep failed"));
     });
+    const priorSession = await fixture.current.api.getSession({ headers: fixture.cookies[0] });
+    expect(priorSession?.user.id).toBe(fixture.userId);
+    priorSessionId = priorSession?.session.id;
     vi.spyOn(console, "error").mockImplementation(() => {});
     const passwordBefore = fixture.memory.account?.find(
       (row) => row.userId === fixture.userId,
@@ -1121,22 +1094,16 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
     expect(memory.session?.filter((row) => row.userId === other.userId)).toHaveLength(1);
   });
 
-  it("revokes all sessions and CLI/API credentials with the synthetic cache enabled", async () => {
+  it("revokes all sessions and MCP credentials", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-26T12:00:00Z") });
     const { current, memory, cookies, userId, other, reset } = await resetFixture();
     for (const headers of cookies) {
-      expect(headers.get("cookie")).toContain("session_data=");
       expect(await current.api.getSession({ headers })).toMatchObject({ user: { id: userId } });
     }
     await expect(reset()).resolves.toEqual({ status: true });
     expect(memory.session?.filter((row) => row.userId === userId)).toHaveLength(0);
     expectCredentialRevocation(userId);
     expect(memory.user?.find((row) => row.id === userId)).toMatchObject({ emailVerified: true });
-    // This synthetic cached reader models an already-issued signed cache.
-    for (const headers of cookies) {
-      expect(await current.api.getSession({ headers })).toMatchObject({ user: { id: userId } });
-    }
-    vi.setSystemTime(new Date("2026-11-26T12:01:00.001Z"));
     for (const headers of cookies) {
       expect(await current.api.getSession({ headers })).toBeNull();
       const response = await current.handler(
@@ -1367,7 +1334,6 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
         expect(
           await current.api.getSession({
             headers: replacementHeaders,
-            query: { disableCookieCache: true },
           }),
         ).toMatchObject({ user: { id: userId }, session: { token } });
 
@@ -1492,14 +1458,6 @@ describe("expected document identity with production before hook", () => {
     vi.spyOn(context.internalAdapter, "findSession").mockRejectedValueOnce(
       new Error("Unavailable"),
     );
-    // Use just the session token so the read cannot succeed from cookie cache.
-    fixture.other.headers.set(
-      "cookie",
-      (fixture.other.headers.get("cookie") ?? "")
-        .split("; ")
-        .filter((part) => !part.startsWith("better-auth.session_data="))
-        .join("; "),
-    );
     const response = await request(fixture, "reset-password", fixture.userId, {
       token: "reset-token",
       newPassword: "replacement-password-456",
@@ -1513,82 +1471,6 @@ describe("expected document identity with production before hook", () => {
 it("leaves global adapter transactions off outside a reset request", async () => {
   const ctx = await auth.$context;
   expect(ctx.adapter.options?.adapterConfig.transaction).toBe(false);
-});
-
-describe("production password account hooks", () => {
-  it.each(["create", "update"] as const)(
-    "%s waits for quarantine and uses the production pepper after lock lapse",
-    async (kind) => {
-      const { withPasswordWriteLock } = await import("./password-write-lock");
-      const revocation = await import("./credential-revocation");
-      let release = () => {};
-      let reached = () => {};
-      const pending = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const quarantining = new Promise<void>((resolve) => {
-        reached = resolve;
-      });
-      const quarantine = vi
-        .spyOn(revocation, "quarantineUntrustedPasswordWrite")
-        .mockImplementation(async () => {
-          reached();
-          await pending;
-        });
-      db.verification.findFirst.mockResolvedValue({
-        id: "v",
-        identifier: "reset-password:t",
-        value: "u-locked",
-        expiresAt: new Date(Date.now() + 60_000),
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
-      db.$queryRaw.mockResolvedValue([{ locked: true }]);
-      const hooks = auth.options.databaseHooks?.account?.[kind];
-      if (!hooks?.before || !hooks.after) throw new Error("Missing production account hooks");
-      const before = hooks.before as unknown as (
-        data: { password: string },
-        context: null,
-      ) => Promise<unknown>;
-      const after = hooks.after as unknown as (
-        data: { userId: string; providerId: string; password: string },
-        context: null,
-      ) => Promise<unknown>;
-      vi.useFakeTimers();
-      let completed = false;
-      const request = new Request("http://localhost:3000/api/auth/reset-password", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ token: "t" }),
-      });
-      const response = withPasswordWriteLock(
-        "/reset-password",
-        request,
-        async () => {
-          await before({ password: "a-hash" }, null);
-          await vi.advanceTimersByTimeAsync(26_000);
-          try {
-            await after({ userId: "u-locked", providerId: "credential", password: "a-hash" }, null);
-          } finally {
-            completed = true;
-          }
-          return new Response("unexpected");
-        },
-        { getSession: async () => null },
-      );
-      // Observe the rejection before releasing the asynchronous quarantine.
-      const rejected = expect(response).rejects.toMatchObject({
-        body: { code: "PASSWORD_WRITE_UNCONFIRMED" },
-      });
-      await quarantining;
-      expect(quarantine).toHaveBeenCalledExactlyOnceWith("u-locked", { hash: passwordPepper.hash });
-      await Promise.resolve();
-      expect(completed).toBe(false);
-      release();
-      await rejected;
-      expect(completed).toBe(true);
-    },
-  );
 });
 
 it("retries safely after all credential preflight transactions fail, preserving password and token", async () => {

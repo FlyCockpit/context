@@ -24,7 +24,7 @@ type GuardContext = Parameters<Parameters<typeof createAuthMiddleware>[0]>[0];
 
 /**
  * The session for this request, as Better-Auth's `getSessionFromCtx` resolves
- * it (cookie cache included, result cached on `ctx.context.session` for the
+ * it (the result is stored on `ctx.context.session` for the
  * endpoint), but without its `.catch(() => null)`: a lookup that FAILS (the
  * database is unreachable) must not read as "no session" and let the request
  * through to an endpoint that retries the lookup without the ban check. A
@@ -84,11 +84,6 @@ async function resolveSessionFailingClosed(ctx: GuardContext) {
  *   token endpoint never carry one, and a banned user cannot sign in anyway
  *   (the admin plugin's `session.create.before`).
  *
- * Bound: the session is the one Better-Auth resolves for the request, so on a
- * signed cookie-cache hit the user is the copy from up to `cookieCache.maxAge`
- * (60 s) ago. A ban therefore takes effect here within 60 s, the same bound as
- * every other surface (`checkSessionAccess`, packages/api/src/index.ts).
- *
  * Register it FIRST in `plugins` so it runs before any other plugin's before
  * hooks (the OAuth provider's included).
  */
@@ -107,9 +102,7 @@ export function bannedSessionGuard() {
             // base session type does not declare them.
             if (user && isUserBanned(banStateOf(user))) {
               // Finish what every ban path does: delete the user's sessions.
-              // The surviving cookie then stops resolving once its cache
-              // copy (<= 60 s) lapses, so the browser is not stuck refusing
-              // even a different account's sign-in until it signs out.
+              // The next session read sees the deletion.
               try {
                 await ctx.context.internalAdapter.deleteUserSessions(user.id);
               } catch {

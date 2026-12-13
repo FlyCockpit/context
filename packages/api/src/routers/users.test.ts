@@ -750,7 +750,14 @@ describe("usersRouter", () => {
         });
         expect(db.user.findUnique).toHaveBeenCalledWith({
           where: { id: target.id },
-          select: { id: true, role: true, emailVerified: true, banned: true, banExpires: true },
+          select: {
+            id: true,
+            role: true,
+            emailVerified: true,
+            banned: true,
+            banExpires: true,
+            updatedAt: true,
+          },
         });
         expect(db.user.update).toHaveBeenCalledExactlyOnceWith({
           where: { id: target.id },
@@ -893,6 +900,7 @@ describe("usersRouter", () => {
           emailVerified: true,
           banned: false,
           banExpires: null,
+          updatedAt: new Date(0),
         } as Awaited<ReturnType<typeof prisma.user.findUnique>>);
         tx.$queryRaw.mockResolvedValue([{ count: 1 }]);
         db.$transaction.mockImplementation(async (body: unknown) =>
@@ -920,7 +928,7 @@ describe("usersRouter", () => {
         tx.$queryRaw.mockResolvedValue([{ count: 2 }]);
         const expected =
           operation === "archive"
-            ? { success: true, undoToken: expect.any(String) }
+            ? { success: true, archiveRevision: expect.any(String) }
             : { success: true };
         await expect(run()).resolves.toEqual(expected);
         // Deletion first removes access transactionally, then cleans repositories.
@@ -970,10 +978,11 @@ describe("usersRouter", () => {
           emailVerified: false,
           banned: false,
           banExpires: null,
+          updatedAt: new Date(0),
         } as Awaited<ReturnType<typeof prisma.user.findUnique>>);
         const expected =
           operation === "archive"
-            ? { success: true, undoToken: expect.any(String) }
+            ? { success: true, archiveRevision: expect.any(String) }
             : { success: true };
         await expect(run()).resolves.toEqual(expected);
         expect(tx.$queryRaw).not.toHaveBeenCalled();
@@ -988,11 +997,38 @@ describe("usersRouter", () => {
       "recounts after %s before allowing a stale admin's %s",
       async (first, second) => {
         const rows = new Map([
-          ["a", { id: "a", role: "admin", emailVerified: true, banned: false, banExpires: null }],
-          ["b", { id: "b", role: "admin", emailVerified: true, banned: false, banExpires: null }],
+          [
+            "a",
+            {
+              id: "a",
+              role: "admin",
+              emailVerified: true,
+              banned: false,
+              banExpires: null,
+              updatedAt: new Date(0),
+            },
+          ],
+          [
+            "b",
+            {
+              id: "b",
+              role: "admin",
+              emailVerified: true,
+              banned: false,
+              banExpires: null,
+              updatedAt: new Date(0),
+            },
+          ],
           [
             "invite",
-            { id: "invite", role: "admin", emailVerified: false, banned: false, banExpires: null },
+            {
+              id: "invite",
+              role: "admin",
+              emailVerified: false,
+              banned: false,
+              banExpires: null,
+              updatedAt: new Date(0),
+            },
           ],
         ]);
         const tx = mockDeep<typeof prisma>();
@@ -1049,7 +1085,7 @@ describe("usersRouter", () => {
         };
         const expectedFirst =
           first === "archive"
-            ? { success: true, undoToken: expect.any(String) }
+            ? { success: true, archiveRevision: expect.any(String) }
             : { success: true };
         await expect(request("a", "b", first)).resolves.toEqual(expectedFirst);
         await expect(request("b", "a", second)).rejects.toMatchObject({
@@ -1069,7 +1105,7 @@ describe("usersRouter", () => {
 
   describe("archive", () => {
     it("bans the user and revokes their sessions in a transaction", async () => {
-      db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
+      db.user.findUnique.mockResolvedValue({ id: "other-user-id", updatedAt: new Date(0) });
 
       const client = createRouterClient(usersRouter, { context: buildContext() });
       const res = await client.archive({
@@ -1077,16 +1113,30 @@ describe("usersRouter", () => {
         reason: "Inactive",
       });
 
-      expect(res).toEqual({ success: true, undoToken: expect.any(String) });
+      expect(res).toEqual({ success: true, archiveRevision: expect.any(String) });
       expect(db.$transaction).toHaveBeenCalledOnce();
       expect(db.session.deleteMany).toHaveBeenCalledWith({
         where: { OR: [{ userId: "other-user-id" }, { impersonatedBy: "other-user-id" }] },
       });
     });
 
+    it("does not offer Undo when the user is already archived", async () => {
+      db.user.findUnique.mockResolvedValue({
+        id: "other-user-id",
+        banned: true,
+        banExpires: null,
+        updatedAt: new Date(0),
+      });
+      const client = createRouterClient(usersRouter, { context: buildContext() });
+      await expect(client.archive({ userId: "other-user-id" })).resolves.toEqual({
+        success: true,
+        archiveRevision: null,
+      });
+    });
+
     it("announces the ban after the transaction, which closes the user's live streams", async () => {
       const { onUserBanned } = await import("@cockpit-context/auth/ban");
-      db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
+      db.user.findUnique.mockResolvedValue({ id: "other-user-id", updatedAt: new Date(0) });
       const order: string[] = [];
       db.$transaction.mockImplementation(async (run: (tx: typeof prisma) => Promise<unknown>) => {
         const result = await run(prisma);
@@ -1113,7 +1163,7 @@ describe("usersRouter", () => {
     });
 
     it("revokes every MCP token and OAuth connection in the same transaction", async () => {
-      db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
+      db.user.findUnique.mockResolvedValue({ id: "other-user-id", updatedAt: new Date(0) });
 
       const client = createRouterClient(usersRouter, { context: buildContext() });
       await client.archive({ userId: "other-user-id" });
@@ -1148,7 +1198,7 @@ describe("usersRouter", () => {
   });
 
   it("stops all of an archived user's runs (main and summary) after access revocation", async () => {
-    db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
+    db.user.findUnique.mockResolvedValue({ id: "other-user-id", updatedAt: new Date(0) });
     await createRouterClient(usersRouter, { context: buildContext() }).archive({
       userId: "other-user-id",
     });
@@ -1159,7 +1209,7 @@ describe("usersRouter", () => {
   });
 
   it("drops an archived or deleted user's reusable MCP answers", async () => {
-    db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
+    db.user.findUnique.mockResolvedValue({ id: "other-user-id", updatedAt: new Date(0) });
     const client = createRouterClient(usersRouter, { context: buildContext() });
     await client.archive({ userId: "other-user-id" });
     expect(invalidateAnswers.mock.calls).toEqual([["other-user-id"]]);
@@ -1171,172 +1221,59 @@ describe("usersRouter", () => {
 
   describe("unarchive", () => {
     it("clears banned + banReason + banExpires", async () => {
-      db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
-      db.user.update.mockResolvedValue({});
+      db.user.updateMany.mockResolvedValue({ count: 1 });
 
       const client = createRouterClient(usersRouter, { context: buildContext() });
       const res = await client.unarchive({ userId: "other-user-id" });
 
-      expect(res).toEqual({ success: true, restoredConnections: false });
-      expect(db.user.update).toHaveBeenCalledWith({
+      expect(res).toEqual({ success: true });
+      expect(db.user.updateMany).toHaveBeenCalledWith({
         where: { id: "other-user-id" },
         data: { banned: false, banReason: null, banExpires: null },
       });
     });
 
-    it("does not restore the MCP credentials archive revoked when no undoToken is passed", async () => {
-      db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
-      db.user.update.mockResolvedValue({});
+    it("undoes the matching archive without restoring revoked credentials", async () => {
+      db.user.updateMany.mockResolvedValue({ count: 1 });
 
       const client = createRouterClient(usersRouter, { context: buildContext() });
-      const res = await client.unarchive({ userId: "other-user-id" });
+      const updatedAt = new Date("2026-12-13T00:00:00.000Z");
+      const res = await client.unarchive({
+        userId: "other-user-id",
+        archiveRevision: updatedAt.toISOString(),
+      });
 
-      expect(res).toEqual({ success: true, restoredConnections: false });
+      expect(res).toEqual({ success: true });
+      expect(db.user.updateMany).toHaveBeenCalledWith({
+        where: { id: "other-user-id", banned: true, updatedAt },
+        data: { banned: false, banReason: null, banExpires: null },
+      });
       expect(db.mcpAgentToken.updateMany).not.toHaveBeenCalled();
       expect(db.mcpGrant.updateMany).not.toHaveBeenCalled();
       expect(db.oauthConsent.createMany).not.toHaveBeenCalled();
       expect(db.oauthRefreshToken.createMany).not.toHaveBeenCalled();
       expect(db.oauthAccessToken.createMany).not.toHaveBeenCalled();
-      expect(db.verification.deleteMany).toHaveBeenCalledWith({
-        where: { identifier: "archive-undo:other-user-id" },
-      });
     });
 
-    it("restores archive-revoked MCP and OAuth connections when called with the archive undoToken", async () => {
-      db.user.findUnique.mockResolvedValue({ id: "other-user-id", banned: false } as never);
-      db.mcpAgentToken.findMany.mockResolvedValue([{ id: "tok-1" }] as never);
-      db.mcpGrant.findMany.mockResolvedValue([{ id: "grant-1" }] as never);
-      db.oauthConsent.findMany.mockResolvedValue([
-        {
-          id: "consent-1",
-          clientId: "client-1",
-          referenceId: "ref-1",
-          resources: [],
-          requestedUserInfoClaims: [],
-          scopes: ["openid"],
-          createdAt: new Date("2026-11-26T00:00:00.000Z"),
-          updatedAt: new Date("2026-11-26T00:00:00.000Z"),
-        },
-      ] as never);
-      db.oauthRefreshToken.findMany.mockResolvedValue([] as never);
-      db.oauthAccessToken.findMany.mockResolvedValue([] as never);
-
-      let storedRecord: { identifier: string; value: string; expiresAt: Date } | null = null;
-      db.verification.create.mockImplementation((async ({
-        data,
-      }: {
-        data: { identifier: string; value: string; expiresAt: Date };
-      }) => {
-        storedRecord = data;
-        return data;
-      }) as never);
-      db.verification.findFirst.mockImplementation((async () => storedRecord) as never);
-      db.oauthClient.findMany.mockResolvedValue([{ clientId: "client-1" }] as never);
-      db.user.update.mockResolvedValue({} as never);
-
+    it("does not interpret unknown undo input as an explicit restore", async () => {
       const client = createRouterClient(usersRouter, { context: buildContext() });
-      const archived = await client.archive({ userId: "other-user-id" });
-      expect(archived.undoToken).toEqual(expect.any(String));
-
-      const restored = await client.unarchive({
-        userId: "other-user-id",
-        undoToken: archived.undoToken,
-      });
-
-      expect(restored).toEqual({ success: true, restoredConnections: true });
-      expect(db.mcpAgentToken.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ["tok-1"] }, userId: "other-user-id", revokedAt: expect.any(Date) },
-        data: { revokedAt: null },
-      });
-      expect(db.mcpGrant.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ["grant-1"] }, userId: "other-user-id", revokedAt: expect.any(Date) },
-        data: { revokedAt: null },
-      });
-      expect(db.oauthConsent.createMany).toHaveBeenCalledOnce();
+      const input = { userId: "other-user-id", undoToken: "old-toast-token" };
+      await expect(client.unarchive(input)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(db.user.updateMany).not.toHaveBeenCalled();
     });
 
-    it("refuses undoToken unarchive when archive-undo snapshot was cleared or expired", async () => {
-      db.user.findUnique.mockResolvedValue({ id: "other-user-id" } as never);
-      db.verification.findFirst.mockResolvedValue(null as never);
-
+    it("reports not found for a removed account", async () => {
+      db.user.updateMany.mockResolvedValue({ count: 0 });
       const client = createRouterClient(usersRouter, { context: buildContext() });
-      await expect(
-        client.unarchive({ userId: "other-user-id", undoToken: "stale-token" }),
-      ).rejects.toSatisfy((e: ORPCError) => {
-        expect(e.code).toBe("CONFLICT");
-        return true;
+      await expect(client.unarchive({ userId: "other-user-id" })).rejects.toMatchObject({
+        code: "NOT_FOUND",
       });
-      expect(db.user.update).not.toHaveBeenCalled();
-    });
-
-    it("omits undoToken and invalidates any earlier undo snapshot when archiving an already-banned user", async () => {
-      db.user.findUnique.mockResolvedValue({
-        id: "other-user-id",
-        banned: true,
-        banExpires: null,
-      } as never);
-
-      const client = createRouterClient(usersRouter, { context: buildContext() });
-      const res = await client.archive({ userId: "other-user-id" });
-      expect(res.undoToken).toBeUndefined();
-      expect(db.verification.create).not.toHaveBeenCalled();
-      expect(db.verification.deleteMany).toHaveBeenCalledWith({
-        where: { identifier: "archive-undo:other-user-id" },
-      });
-    });
-
-    it("rejects the first admin's undoToken after a second admin re-archives the banned user", async () => {
-      let storedRecord: { identifier: string; value: string; expiresAt: Date } | null = null;
-      db.user.findUnique.mockResolvedValueOnce({
-        id: "other-user-id",
-        banned: false,
-        banExpires: null,
-      } as never);
-      db.mcpAgentToken.findMany.mockResolvedValue([{ id: "tok-1" }] as never);
-      db.mcpGrant.findMany.mockResolvedValue([] as never);
-      db.oauthConsent.findMany.mockResolvedValue([] as never);
-      db.oauthRefreshToken.findMany.mockResolvedValue([] as never);
-      db.oauthAccessToken.findMany.mockResolvedValue([] as never);
-      db.verification.create.mockImplementation((async ({
-        data,
-      }: {
-        data: { identifier: string; value: string; expiresAt: Date };
-      }) => {
-        storedRecord = data;
-        return data;
-      }) as never);
-      db.verification.deleteMany.mockImplementation((async () => {
-        storedRecord = null;
-        return { count: 1 };
-      }) as never);
-      db.verification.findFirst.mockImplementation((async () => storedRecord) as never);
-      db.user.update.mockResolvedValue({} as never);
-
-      const client = createRouterClient(usersRouter, { context: buildContext() });
-      const firstArchive = await client.archive({ userId: "other-user-id" });
-      expect(firstArchive.undoToken).toEqual(expect.any(String));
-
-      db.user.findUnique.mockResolvedValue({
-        id: "other-user-id",
-        banned: true,
-        banExpires: null,
-      } as never);
-      const secondArchive = await client.archive({ userId: "other-user-id" });
-      expect(secondArchive.undoToken).toBeUndefined();
-
-      await expect(
-        client.unarchive({ userId: "other-user-id", undoToken: firstArchive.undoToken }),
-      ).rejects.toSatisfy((e: ORPCError) => {
-        expect(e.code).toBe("CONFLICT");
-        return true;
-      });
-      expect(db.mcpAgentToken.updateMany).toHaveBeenCalledTimes(2);
     });
   });
 
   describe("remove", () => {
     it("hard-deletes when no FK constraint blocks it", async () => {
-      db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
+      db.user.findUnique.mockResolvedValue({ id: "other-user-id", updatedAt: new Date(0) });
       db.user.delete.mockResolvedValue({});
 
       const client = createRouterClient(usersRouter, { context: buildContext() });
@@ -1355,8 +1292,10 @@ describe("usersRouter", () => {
           emailVerified: true,
           banned: false,
           banExpires: null,
+          updatedAt: new Date(0),
         };
-        const target = { ...admin, id: "other-user-id" };
+        const target = { ...admin, id: "other-user-id", banned: true };
+        const archiveRevision = target.updatedAt.toISOString();
         const users = new Map([
           [admin.id, admin],
           [target.id, target],
@@ -1377,6 +1316,26 @@ describe("usersRouter", () => {
             return { ...user };
           },
         );
+        db.user.updateMany.mockImplementation(
+          async ({
+            where,
+            data,
+          }: {
+            where: { id: string; banned?: boolean; updatedAt?: Date };
+            data: Partial<typeof target>;
+          }) => {
+            const user = users.get(where.id);
+            if (!user) return { count: 0 };
+            if (
+              where.updatedAt &&
+              (!user.banned || user.updatedAt.getTime() !== where.updatedAt.getTime())
+            ) {
+              return { count: 0 };
+            }
+            Object.assign(user, data);
+            return { count: 1 };
+          },
+        );
         db.user.delete.mockImplementation(async ({ where }: { where: { id: string } }) => {
           const user = users.get(where.id);
           users.delete(where.id);
@@ -1387,6 +1346,12 @@ describe("usersRouter", () => {
         let interleaved = false;
         const restoreAndDemote = async () => {
           interleaved = true;
+          expect(target.banned).toBe(true);
+          await expect(
+            client.unarchive({ userId: target.id, archiveRevision }),
+          ).rejects.toMatchObject({
+            code: "CONFLICT",
+          });
           expect(target.banned).toBe(true);
           await client.unarchive({ userId: target.id });
           await createRouterClient(usersRouter, {
@@ -1425,7 +1390,7 @@ describe("usersRouter", () => {
     );
 
     it("cleans up private repositories before cascading the user", async () => {
-      db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
+      db.user.findUnique.mockResolvedValue({ id: "other-user-id", updatedAt: new Date(0) });
       db.repository.findMany.mockResolvedValue([{ id: "private-1" }]);
       await createRouterClient(usersRouter, { context: buildContext() }).remove({
         userId: "other-user-id",
@@ -1445,7 +1410,7 @@ describe("usersRouter", () => {
       const { cleanupBeforeUserDeletion } = await import(
         "@cockpit-context/auth/user-creation-policy"
       );
-      db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
+      db.user.findUnique.mockResolvedValue({ id: "other-user-id", updatedAt: new Date(0) });
       db.repository.findMany.mockResolvedValue([{ id: "private-1" }]);
       await cleanupBeforeUserDeletion("other-user-id");
       expect(deleteRepo).toHaveBeenCalledWith("private-1", { force: true, lockWaitMs: 10_000 });
@@ -1453,7 +1418,7 @@ describe("usersRouter", () => {
     });
 
     it("leaves the user row when repository cleanup fails", async () => {
-      db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
+      db.user.findUnique.mockResolvedValue({ id: "other-user-id", updatedAt: new Date(0) });
       db.repository.findMany.mockResolvedValue([{ id: "private-1" }]);
       deleteRepo.mockRejectedValueOnce(new Error("cleanup unavailable"));
       await expect(

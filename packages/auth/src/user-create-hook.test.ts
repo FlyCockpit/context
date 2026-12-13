@@ -214,7 +214,7 @@ describe("sign-up with SMTP", () => {
   // grant. The invitee's language comes from the grant (there is no request
   // header), and nothing mails a "verify your email" link: the emailed
   // set-password link is the only mail, and spending it verifies the address
-  // (./invite-verification.ts).
+  // (./password-reset-links.ts).
   it("creates an invited user in the invite's language, unverified, with no verification mail", async () => {
     const { auth, db, sendVerificationEmail } = buildAuth({
       emailConfigured: true,

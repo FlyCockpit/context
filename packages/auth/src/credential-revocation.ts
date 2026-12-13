@@ -1,12 +1,7 @@
-import { randomBytes } from "node:crypto";
-import prisma from "@cockpit-context/db";
 import { APIError } from "better-auth/api";
-import { hashPassword } from "better-auth/crypto";
-import { announceUserSessionsRevoked } from "./ban.js";
-import { withLockSlot } from "./lock-slots.js";
 import { revokeUserCredentials } from "./oauth-revocation.js";
 
-/** Same issuance lock and live-session checks as identity-cache2, for both reset sweeps. */
+/** Revoke sessions and credentials before the password reset writes. */
 export async function revokeCredentialsBeforePasswordReset(ctx: {
   path?: string;
   body?: { token?: unknown };
@@ -50,36 +45,6 @@ export function revokeCredentialsAfterPasswordChange({
   keepSessionToken,
 }: PasswordChangeRevocationTarget): Promise<void> {
   return revokeUserCredentials(userId, { revokeSessions: true, keepSessionToken });
-}
-
-/** Scramble first, then sweep: the fingerprint fence closes either ordering of a delayed sign-in. */
-export async function quarantineUntrustedPasswordWrite(
-  userId: string,
-  { hash = hashPassword }: { hash?: (password: string) => Promise<string> } = {},
-): Promise<void> {
-  const unusable = await hash(randomBytes(32).toString("base64url"));
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      await withLockSlot(() =>
-        prisma.$transaction([
-          prisma.account.updateMany({
-            where: { userId, providerId: "credential" },
-            data: { password: unusable },
-          }),
-        ]),
-      );
-      break;
-    } catch (error) {
-      if (attempt >= 3) throw error;
-    }
-  }
-  try {
-    await revokeUserCredentials(userId, { revokeSessions: true });
-  } finally {
-    // The final committed deletion prevents new admission; close every stream
-    // registered while it was in flight, even when cleanup ultimately failed.
-    announceUserSessionsRevoked(userId);
-  }
 }
 
 /** Who a finished password change revokes, and the session it keeps. */

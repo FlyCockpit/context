@@ -22,7 +22,7 @@ export async function expectedIdentity(c: Context, next: Next) {
     return c.json({ code: "SESSION_UNAVAILABLE" }, 503);
   }
   const session = c.get("session") as Session | null;
-  const cookieOwner = c.get("sessionCookieOwner") ?? session?.user?.id;
+  const cookieOwner = session?.user?.id;
   if (cookieOwner && cookieOwner !== expected) {
     return c.json({ code: "IDENTITY_CHANGED" }, 409);
   }

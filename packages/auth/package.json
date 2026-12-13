@@ -7,17 +7,11 @@
     ".": {
       "default": "./src/index.ts"
     },
-    "./archive-undo-snapshot": {
-      "default": "./src/archive-undo-snapshot.ts"
-    },
     "./ban": {
       "default": "./src/ban.ts"
     },
     "./bootstrap-token": {
       "default": "./src/bootstrap-token.ts"
-    },
-    "./invite-verification": {
-      "default": "./src/invite-verification.ts"
     },
     "./mcp-config": {
       "default": "./src/mcp-config.ts"
@@ -37,8 +31,8 @@
     "./password-reset-links": {
       "default": "./src/password-reset-links.ts"
     },
-    "./password-auth-handler": {
-      "default": "./src/password-auth-handler.ts"
+    "./password-sign-in-fence": {
+      "default": "./src/password-sign-in-fence.ts"
     },
     "./password-policy": {
       "default": "./src/password-policy.ts"

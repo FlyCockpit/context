@@ -58,10 +58,8 @@ const banStateSelect = { banned: true, banExpires: true } satisfies Prisma.UserS
  * by closing a tab is picked up).
  *
  * Then re-reads the session and the user's ban state from the database, and refuses with
- * `UNAUTHORIZED` if they are banned or gone. The session that admitted the
- * request may be a signed cookie-cache copy from up to 60 s before a ban
- * (`checkSessionAccess`, packages/api/src/index.ts), so without this read a
- * stream opened in that window would outlive the ban announcement it missed.
+ * `UNAUTHORIZED` if they are banned or gone. A ban can commit between request
+ * authentication and stream registration, so admission rechecks it here.
  * The slot is registered BEFORE the read: a ban announced after registration
  * aborts it, and one committed before the read is seen by it, so no ordering
  * lets a stream slip between the two.

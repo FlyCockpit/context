@@ -1,6 +1,5 @@
 import prisma, { type Prisma } from "@cockpit-context/db";
-import { archiveUndoIdentifier, lockUserCredentials } from "./ban.js";
-import { withLockSlot, withTransactionSlot } from "./lock-slots.js";
+import { lockUserCredentials } from "./ban.js";
 
 /**
  * Which OAuth MCP access a revocation ends: one generation (the user, client
@@ -46,20 +45,16 @@ export function withUserCredentialTransaction<T>(
   userId: string,
   run: (tx: Prisma.TransactionClient) => Promise<T>,
 ): Promise<T> {
-  return withLockSlot(() =>
-    withTransactionSlot(() =>
-      prisma.$transaction(
-        async (tx) => {
-          await lockUserCredentials(tx, userId);
-          return run(tx);
-        },
-        { isolationLevel: "ReadCommitted" },
-      ),
-    ),
+  return prisma.$transaction(
+    async (tx) => {
+      await lockUserCredentials(tx, userId);
+      return run(tx);
+    },
+    { isolationLevel: "ReadCommitted" },
   );
 }
 
-/** Cookie-cache copies never authorize standing credentials or live streams. */
+/** Standing credential issuance and live streams require an unexpired session. */
 export async function hasLiveSession(
   db: Prisma.TransactionClient,
   userId: string,
@@ -94,8 +89,6 @@ export async function revokeUserCredentials(
   }
 }
 
-export { archiveUndoIdentifier } from "./ban.js";
-
 /** Caller owns the existing credential lock; never opens another transaction. */
 export async function revokeUserCredentialsInTransaction(
   tx: Prisma.TransactionClient,
@@ -111,7 +104,6 @@ export async function revokeUserCredentialsInTransaction(
     data: { revokedAt: now },
   });
   for (const write of oauthRevocationWrites({ userId }, now, tx)) await write;
-  await tx.verification.deleteMany({ where: { identifier: archiveUndoIdentifier(userId) } });
   // Better Auth 1.7.29 two-factor: challenges and trusted devices store
   // the user ID as value; OTP hashes and attempt counters instead refer
   // to the challenge identifier. Delete all of them in one statement so
@@ -132,11 +124,16 @@ export async function revokeUserCredentialsInTransaction(
       SELECT '2fa-attempts-' || "identifier" FROM challenges
     )
 `;
-  // Delete every session before releasing the issuance lock, so even a
-  // signed cookie-cache copy cannot mint in the password-reset gap.
-  // Auth has no server-side session cache or secondary storage to purge.
-  if (revokeSessions)
+  if (revokeSessions) {
+    // Recovery supersedes an older archive Undo without changing the account's ban.
+    await tx.$executeRaw`
+      UPDATE "user"
+      SET "updatedAt" = GREATEST("updatedAt" + INTERVAL '1 millisecond', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+      WHERE "id" = ${userId} AND "banned" IS TRUE
+    `;
+    // Delete sessions before releasing the issuance lock so they cannot mint credentials.
     await tx.session.deleteMany({
       where: { userId, ...(keepSessionToken ? { token: { not: keepSessionToken } } : {}) },
     });
+  }
 }

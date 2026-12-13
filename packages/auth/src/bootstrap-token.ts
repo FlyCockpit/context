@@ -106,13 +106,10 @@ export function revokeBootstrapToken(): void {
   stopBootstrapNoticeReminder();
 }
 
-type BootstrapUserLock = <T>(run: (countUsers: () => Promise<number>) => Promise<T>) => Promise<T>;
-
 function startBootstrapNoticeReminder(opts: {
   generation: number;
   intervalMs: number;
-  countUsers: () => Promise<number>;
-  withBootstrapLock?: BootstrapUserLock;
+  hasUsers: () => Promise<boolean>;
   log: (message: string) => void;
   warn?: (message: string) => void;
 }): void {
@@ -157,29 +154,16 @@ function startBootstrapNoticeReminder(opts: {
       stop();
       return;
     }
-    const runLock: BootstrapUserLock = opts.withBootstrapLock ?? ((run) => run(opts.countUsers));
     try {
-      await runLock(async (checkUsers) => {
-        const userCount = await checkUsers();
-        if (!isCurrent()) {
-          stop();
-          return;
-        }
-        if (userCount > 0) {
-          // An account appeared out of band (e.g. DB restore or SQL insert):
-          // close the bootstrap for good and never print the token again.
-          revokeBootstrapToken();
-          return;
-        }
-        const noticeToLog = activeReminderNotice;
-        if (noticeToLog === null) {
-          stop();
-          return;
-        }
-        opts.log(noticeToLog);
-      });
+      const hasUsers = await opts.hasUsers();
+      if (!isCurrent()) return;
+      if (hasUsers) {
+        revokeBootstrapToken();
+      } else if (activeReminderNotice !== null) {
+        opts.log(activeReminderNotice);
+      }
     } catch (err) {
-      // Fail closed on transient DB/lock/logger errors: never crash the server
+      // Fail closed on transient DB or logger errors: never crash the server
       // via unhandledRejection and never print when account existence is unknown.
       const errLabel = err instanceof Error ? err.name : "unknown error";
       try {
@@ -213,16 +197,10 @@ function startBootstrapNoticeReminder(opts: {
 export async function issueBootstrapTokenIfNeeded(deps: {
   adminEmailCount: number;
   passwordSignupEnabled: boolean;
-  countUsers: () => Promise<number>;
+  hasUsers: () => Promise<boolean>;
   log: (message: string) => void;
   /** Optional sanitized warning sink for reminder failures. */
   warn?: (message: string) => void;
-  /**
-   * Optional transaction/lock wrapper for startup issuance and periodic
-   * reminder ticks so checking for existing users and emitting the notice
-   * serialize against concurrent user inserts (in-process or out-of-band).
-   */
-  withBootstrapLock?: BootstrapUserLock;
   /**
    * Cadence for re-printing the same unclaimed-token notice. Defaults to
    * {@link BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS} (5 minutes); pass `0` or
@@ -233,34 +211,31 @@ export async function issueBootstrapTokenIfNeeded(deps: {
   revokeBootstrapToken();
   if (deps.adminEmailCount === 0) return false;
 
-  const runLock: BootstrapUserLock = deps.withBootstrapLock ?? ((run) => run(deps.countUsers));
-  let issuedGeneration: number | undefined;
-  let issuedNotice: string | null = null;
+  if (await deps.hasUsers()) return false;
+
+  let issuedGeneration: number;
+  let issuedNotice: string;
   try {
-    await runLock(async (checkUsers) => {
-      if ((await checkUsers()) > 0) return;
-      if (!deps.passwordSignupEnabled) {
-        deps.log(
-          [
-            "[bootstrap] No account exists yet, but FORCE_SSO=true turns password sign-up off, so the first administrator cannot be created.",
-            "[bootstrap] Restart with FORCE_SSO unset, sign up at /signup with an ADMIN_EMAILS address and the [bootstrap] token, and sign in once with SSO as that administrator (the identity provider must send the same, verified email, or the accounts do not link).",
-            "[bootstrap] Only then turn FORCE_SSO back on: it disables password sign-in, so an administrator SSO cannot reach is locked out.",
-          ].join("\n"),
-        );
-        return;
-      }
-      const token = issueBootstrapToken();
-      const generation = tokenGeneration;
-      const notice = formatBootstrapNotice(token);
-      deps.log(notice);
-      issuedGeneration = generation;
-      issuedNotice = notice;
-    });
+    if (!deps.passwordSignupEnabled) {
+      deps.log(
+        [
+          "[bootstrap] No account exists yet, but FORCE_SSO=true turns password sign-up off, so the first administrator cannot be created.",
+          "[bootstrap] Restart with FORCE_SSO unset, sign up at /signup with an ADMIN_EMAILS address and the [bootstrap] token, and sign in once with SSO as that administrator (the identity provider must send the same, verified email, or the accounts do not link).",
+          "[bootstrap] Only then turn FORCE_SSO back on: it disables password sign-in, so an administrator SSO cannot reach is locked out.",
+        ].join("\n"),
+      );
+      return false;
+    }
+    const token = issueBootstrapToken();
+    const generation = tokenGeneration;
+    const notice = formatBootstrapNotice(token);
+    deps.log(notice);
+    issuedGeneration = generation;
+    issuedNotice = notice;
   } catch (err) {
     revokeBootstrapToken();
     throw err;
   }
-  if (issuedGeneration === undefined || issuedNotice === null) return false;
 
   const intervalMs =
     deps.reminderIntervalMs === undefined
@@ -277,8 +252,7 @@ export async function issueBootstrapTokenIfNeeded(deps: {
     startBootstrapNoticeReminder({
       generation: issuedGeneration,
       intervalMs,
-      countUsers: deps.countUsers,
-      withBootstrapLock: deps.withBootstrapLock,
+      hasUsers: deps.hasUsers,
       log: deps.log,
       warn: deps.warn,
     });

@@ -3,7 +3,7 @@
 import "@cockpit-context/env/load-dotenv";
 
 import { createHash } from "node:crypto";
-import { type CredentialKind, createContext } from "@cockpit-context/api/context";
+import { createContext } from "@cockpit-context/api/context";
 import { appRouter } from "@cockpit-context/api/routers/index";
 import {
   auth,
@@ -16,8 +16,8 @@ import {
   issueBootstrapTokenIfNeeded,
   stopBootstrapNoticeReminder,
 } from "@cockpit-context/auth/bootstrap-token";
-import { handlePasswordAuthRequest } from "@cockpit-context/auth/password-auth-handler";
 import { syncPasswordPepper } from "@cockpit-context/auth/password-pepper-store";
+import { handlePasswordAuthRequest } from "@cockpit-context/auth/password-sign-in-fence";
 import { getSignupAvailability } from "@cockpit-context/auth/signup-availability";
 import { ORPC_BATCH_MAX_SIZE } from "@cockpit-context/config/orpc-batch";
 import { THEME_INIT_SCRIPT } from "@cockpit-context/config/theme-init";
@@ -113,8 +113,6 @@ if (process.env.NODE_ENV !== "production") {
 type AppVariables = {
   requestId: string;
   session: Session | null;
-  /** Set only by a bearer-credential surface; none ships after CLI removal. */
-  credential?: CredentialKind;
 };
 
 const app = new Hono<{ Variables: AppVariables }>();
@@ -629,23 +627,7 @@ try {
   await issueBootstrapTokenIfNeeded({
     adminEmailCount: ADMIN_EMAILS.size,
     passwordSignupEnabled: !FORCE_SSO,
-    // pagination:audited — bounded by findFirst (existence check)
-    countUsers: async () => ((await prisma.user.findFirst({ select: { id: true } })) ? 1 : 0),
-    // Serialize startup issuance and reminder checks/emission against
-    // concurrent user inserts (in-process or out-of-band) via a brief SHARE
-    // lock on "user".
-    withBootstrapLock: (run) =>
-      prisma.$transaction(
-        async (tx) => {
-          await tx.$executeRaw`SET LOCAL lock_timeout = '2s'`;
-          await tx.$executeRaw`LOCK TABLE "user" IN SHARE MODE`;
-          return run(async () => {
-            // pagination:audited — bounded by findFirst (existence check)
-            return (await tx.user.findFirst({ select: { id: true } })) ? 1 : 0;
-          });
-        },
-        { maxWait: 2_000, timeout: 5_000 },
-      ),
+    hasUsers: async () => (await prisma.user.findFirst({ select: { id: true } })) !== null,
     log: (message) => console.log(message),
     warn: (message) => console.warn(message),
   });

@@ -4,26 +4,26 @@ import { prismaAdapter } from "better-auth/adapters/prisma";
 import { APIError } from "better-auth/api";
 import { announceUserSessionsRevoked } from "./ban.js";
 import { revokeCredentialsAfterPasswordReset } from "./credential-revocation.js";
-import { withLockSlot } from "./lock-slots.js";
-import { lockUserCredentials } from "./oauth-revocation.js";
+import { lockUserCredentials, revokeUserCredentialsInTransaction } from "./oauth-revocation.js";
 import {
   admitResetSpend,
+  CREDENTIAL_PROVIDER_ID,
   deleteResetLinks,
+  inviteStateSelect,
+  isInvitePending,
   lockCredentialSetup,
   RESET_PASSWORD_IDENTIFIER_PREFIX,
 } from "./password-reset-links.js";
 import {
   assertPasswordWriteLocked,
   isResetPasswordWrite,
-  passwordWriteLockKey,
+  serializePasswordWrite,
 } from "./password-write-lock.js";
-import { clearPendingInvitePassword } from "./sso-invite-activation.js";
 
 type Adapter = ReturnType<ReturnType<typeof prismaAdapter>>;
 
-/** One client, one acyclic order. No separate/nested lock connection. */
+/** Call inside the per-user password mutex, on the activation transaction client. */
 async function lockActivation(tx: Prisma.TransactionClient, userId: string) {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${passwordWriteLockKey(userId)}))`;
   await lockUserCredentials(tx, userId);
   await lockCredentialSetup(tx, userId);
 }
@@ -92,7 +92,7 @@ export function createCredentialSetupAdapter(
           await deleteResetLinks(tx, userId);
           return result;
         }
-        return withLockSlot(() =>
+        return serializePasswordWrite(userId, () =>
           database.$transaction(async (client) => {
             await lockActivation(client, userId);
             const result = await write(make(client));
@@ -117,13 +117,7 @@ export function createCredentialSetupAdapter(
         },
         transaction: async (callback) => {
           if (tx || !isResetPasswordWrite()) return callback(bind(inner, tx));
-          // The outer password-write holder reserved this nested slot before
-          // opening its lock connection. Hooks flush after this returns/releases.
-          return withLockSlot(() =>
-            database.$transaction(async (client) => {
-              return callback(bind(make(client), client));
-            }),
-          );
+          return database.$transaction((client) => callback(bind(make(client), client)));
         },
         deleteMany: async (args) => {
           if (args.model.toLowerCase() === "verification" && tx && isResetPasswordWrite()) {
@@ -181,26 +175,36 @@ export function createCredentialSetupAdapter(
           if (tx) throw new Error("IdP linking cannot nest inside a reset transaction");
           const userId = args.data.userId;
           if (typeof userId !== "string") throw new Error("IdP link requires a user id");
-          const { result, pending } = await withLockSlot(() =>
-            database.$transaction(async (client) => {
+          return serializePasswordWrite(userId, async () => {
+            const { result, pending } = await database.$transaction(async (client) => {
               await lockActivation(client, userId);
               // Capture before account insertion or a subsequent verifying user write.
-              const pending = await clearPendingInvitePassword(client, userId);
+              const state = await client.user.findUnique({
+                where: { id: userId },
+                select: inviteStateSelect(new Date()),
+              });
+              const pending = state !== null && isInvitePending(state);
+              if (pending) {
+                await client.account.updateMany({
+                  where: { userId, providerId: CREDENTIAL_PROVIDER_ID },
+                  data: { password: null },
+                });
+                await revokeUserCredentialsInTransaction(client, userId, { revokeSessions: true });
+              }
               const result = await make(client).create<T, R>(args);
               await deleteResetLinks(client, userId);
               return { result, pending };
-            }),
-          );
-          // Credential fingerprints now see null. Sweep rows inserted while the
-          // clearing transaction was uncommitted, before BA mints the IdP session.
-          if (pending) {
-            try {
-              await revokeCredentialsAfterPasswordReset(userId);
-            } finally {
-              announceUserSessionsRevoked(userId);
+            });
+            // Finish the sweep before Better Auth issues the IdP session.
+            if (pending) {
+              try {
+                await revokeCredentialsAfterPasswordReset(userId);
+              } finally {
+                announceUserSessionsRevoked(userId);
+              }
             }
-          }
-          return result;
+            return result;
+          });
         },
       };
     };

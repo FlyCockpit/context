@@ -1,25 +1,28 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { Hono } from "hono";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   getSession: vi.fn(),
   authHandler: vi.fn(),
-  withPasswordSignInFence: vi.fn(),
+  findCredential: vi.fn(async () => null),
   withPasswordWriteLock: vi.fn(),
   order: [] as string[],
 }));
 
-vi.mock("../../../packages/auth/src/password-sign-in-fence.js", () => ({
-  withPasswordSignInFence: state.withPasswordSignInFence,
-}));
+vi.mock("@cockpit-context/db", async () => {
+  const { createMockContext } = await import("../../../packages/test-utils/src/index");
+  const { db } = createMockContext();
+  (db.account.findFirst as MockInstance).mockImplementation(state.findCredential);
+  return { default: db };
+});
 vi.mock("../../../packages/auth/src/password-write-lock.js", () => ({
   PASSWORD_WRITE_PATHS: new Set(["/change-password", "/reset-password"]),
   withPasswordWriteLock: state.withPasswordWriteLock,
 }));
 
-const { handlePasswordAuthRequest } = await import("@cockpit-context/auth/password-auth-handler");
+const { handlePasswordAuthRequest } = await import("@cockpit-context/auth/password-sign-in-fence");
 const app = new Hono();
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 const start = source.indexOf('app.on(["POST", "GET"], "/api/auth/*",');
@@ -44,14 +47,10 @@ beforeEach(() => {
   });
   state.authHandler.mockImplementation(() => new Response("auth ok"));
   state.order.length = 0;
-  state.withPasswordSignInFence.mockImplementation(
-    async (_request: Request, run: () => Promise<Response>) => {
-      state.order.push("fence");
-      const response = await run();
-      state.order.push("recheck");
-      return response;
-    },
-  );
+  state.findCredential.mockImplementation(async () => {
+    state.order.push("credential-snapshot");
+    return null;
+  });
   state.withPasswordWriteLock.mockImplementation(
     async (
       path: string,
@@ -94,9 +93,11 @@ describe("/api/auth password sign-in", () => {
     });
 
     expect(await res.json()).toEqual({ body, authorization: null });
-    expect(state.order).toEqual(["fence", "handler", "recheck"]);
-    const [fenced] = state.withPasswordSignInFence.mock.calls[0] as [Request];
-    expect(fenced.headers.get("authorization")).toBeNull();
+    expect(state.order).toEqual(["credential-snapshot", "handler"]);
+    expect(state.findCredential).toHaveBeenCalledExactlyOnceWith({
+      where: { providerId: "credential", user: { email: body.email } },
+      select: { userId: true, password: true },
+    });
   });
 
   it.each([
@@ -111,7 +112,7 @@ describe("/api/auth password sign-in", () => {
     });
 
     expect(state.authHandler).toHaveBeenCalledOnce();
-    expect(state.withPasswordSignInFence).not.toHaveBeenCalled();
+    expect(state.findCredential).not.toHaveBeenCalled();
   });
 });
 
@@ -223,32 +224,19 @@ describe("production access-log and bootstrap reminder wiring", () => {
     expect(source).toContain("lifecycle.onShutdown(() => stopBootstrapNoticeReminder());");
   });
 
-  it("serializes bootstrap startup and reminder checks under a short SHARE lock on user", async () => {
+  it("supplies a read-only user existence check for the bootstrap reminder", async () => {
     const bootStart = source.indexOf("await issueBootstrapTokenIfNeeded({");
     const bootEnd = source.indexOf("\n  });", bootStart) + "\n  });".length;
     if (bootStart < 0 || bootEnd <= bootStart) {
       throw new Error("Bootstrap token initialization missing");
     }
-    const executedSql: string[] = [];
-    let capturedLock:
-      | (<T>(run: (countUsers: () => Promise<number>) => Promise<T>) => Promise<T>)
-      | undefined;
-    const tx = {
-      $executeRaw: vi.fn(async (strings: TemplateStringsArray) => {
-        executedSql.push(strings.join(""));
-        return 0;
-      }),
-      user: {
-        findFirst: vi.fn(async () => null),
-      },
-    };
+    let checkUsers: (() => Promise<boolean>) | undefined;
     const prisma = {
       user: { findFirst: vi.fn(async () => null) },
-      $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
     };
     const issueBootstrapTokenIfNeeded = vi.fn(
-      async (deps: { withBootstrapLock?: typeof capturedLock }) => {
-        capturedLock = deps.withBootstrapLock;
+      async (deps: { hasUsers: () => Promise<boolean> }) => {
+        checkUsers = deps.hasUsers;
         return true;
       },
     );
@@ -259,13 +247,8 @@ describe("production access-log and bootstrap reminder wiring", () => {
       issueBootstrapTokenIfNeeded,
       console: { log: vi.fn(), warn: vi.fn() },
     });
-    expect(capturedLock).toBeDefined();
-    const count = await capturedLock?.(async (checkUsers) => checkUsers());
-    expect(count).toBe(0);
-    expect(executedSql).toEqual([
-      "SET LOCAL lock_timeout = '2s'",
-      'LOCK TABLE "user" IN SHARE MODE',
-    ]);
-    expect(tx.user.findFirst).toHaveBeenCalledWith({ select: { id: true } });
+    expect(checkUsers).toBeDefined();
+    await expect(checkUsers?.()).resolves.toBe(false);
+    expect(prisma.user.findFirst).toHaveBeenCalledExactlyOnceWith({ select: { id: true } });
   });
 });

@@ -10,14 +10,6 @@ const tables = vi.hoisted(() => ({
   db: {} as Record<string, Row[]>,
   /** Every `@cockpit-context/db` query, as `model.method`. */
   queries: [] as string[],
-  /** Advisory locks held, by key (released when the holding transaction ends). */
-  locks: new Set<string>(),
-  /**
-   * Time out every open interactive transaction, as Prisma does at its
-   * timeout: its locks are released and its client rejects from then on,
-   * while the callback keeps running.
-   */
-  expireTransactions: [] as (() => void)[],
 }));
 
 vi.mock("@cockpit-context/env/shared", () => ({ env: { DATABASE_POOL_MAX: 10 } }));
@@ -111,58 +103,8 @@ vi.mock("@cockpit-context/db", () => {
         sql.close();
       }
     },
-    // A batch runs its statements; an interactive transaction gets a
-    // client with the try-lock (password-write-lock.ts), released at its end.
-    $transaction: async (
-      work: Promise<unknown>[] | ((tx: unknown) => Promise<unknown>),
-    ): Promise<unknown> => {
-      if (typeof work !== "function") return Promise.all(work);
-      const held: string[] = [];
-      let closed = false;
-      const release = () => {
-        for (const key of held) tables.locks.delete(key);
-        held.length = 0;
-      };
-      const expire = () => {
-        closed = true;
-        release();
-      };
-      tables.expireTransactions.push(expire);
-      const open =
-        <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
-        async (...args: A): Promise<R> => {
-          if (closed) throw new Error("Transaction already closed");
-          return fn(...args);
-        };
-      const session = table("session");
-      try {
-        const result = await work({
-          ...client,
-          $queryRaw: open(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-            if (!strings.join("?").includes("pg_try_advisory_xact_lock(hashtext(?))")) {
-              throw new Error("unexpected SQL");
-            }
-            const key = String(values[0]);
-            if (held.includes(key)) return [{ locked: true }]; // re-entrant
-            if (tables.locks.has(key)) return [{ locked: false }];
-            tables.locks.add(key);
-            held.push(key);
-            return [{ locked: true }];
-          }),
-          session: { ...session, findFirst: open(session.findFirst) },
-        });
-        // Like Prisma: an interactive transaction that expired before the
-        // callback returned rejects at commit.
-        if (closed)
-          throw new Error(
-            "Transaction already closed: the timeout for this transaction was exceeded",
-          );
-        return result;
-      } finally {
-        release();
-        tables.expireTransactions.splice(tables.expireTransactions.indexOf(expire), 1);
-      }
-    },
+    $transaction: async (work: Promise<unknown>[] | ((tx: unknown) => Promise<unknown>)) =>
+      typeof work === "function" ? work(client) : Promise.all(work),
   };
   return { default: client };
 });
@@ -298,11 +240,9 @@ const auth = betterAuth({
           writeLock.guardPasswordAccountCreate(account, context);
           fence.recordSignUpCredential(account, context);
         },
-        after: async () => writeLock.confirmPasswordWriteLocked(),
       },
       update: {
         before: async (data) => writeLock.guardPasswordAccountUpdate(data),
-        after: async () => writeLock.confirmPasswordWriteLocked(),
       },
     },
     session: {
@@ -426,8 +366,6 @@ beforeEach(async () => {
   fenceDisabled = false;
   otp = "";
   passwordWriteHandlerRuns = 0;
-  tables.locks.clear();
-  tables.expireTransactions.length = 0;
   vi.restoreAllMocks();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -871,104 +809,6 @@ describe("password change vs password reset (real Better-Auth handler)", {
     );
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(await passwordWorks(ATTACKER_PASSWORD)).toBe(false);
-    expect(await passwordWorks(OLD_PASSWORD)).toBe(true);
-  });
-
-  const credentialHash = () =>
-    (tables.db.account ?? []).find((a) => a.userId === USER && a.providerId === "credential")
-      ?.password;
-
-  it("a change whose UPDATE lands after its lock timed out and a reset completed: credential scrambled, no session, request fails", async () => {
-    const other = await signedIn();
-    const cookie = await signedIn();
-    const pause = pausePoint();
-    // Past the account before-hook: the UPDATE is "on another connection".
-    stage.beforePasswordWrite = pause.wait;
-    const changing = change(cookie, true);
-    await pause.reached;
-    // Prisma times the lock transaction out; a reset elsewhere then completes.
-    for (const expire of [...tables.expireTransactions]) expire();
-    await reset();
-    const resetHash = credentialHash();
-    pause.release();
-
-    const res = await changing;
-    expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ code: "PASSWORD_WRITE_UNCONFIRMED" });
-    expect(setsSession(res)).toBe(false);
-    // Neither the racing change's hash nor the reset's survives.
-    expect(credentialHash()).not.toBe(resetHash);
-    expect(sessionsOf()).toHaveLength(0);
-    expect(await auth.api.getSession({ headers: new Headers({ cookie: other }) })).toBeNull();
-    expect(await passwordWorks(ATTACKER_PASSWORD)).toBe(false);
-    expect(await passwordWorks(NEW_PASSWORD)).toBe(false);
-    expect(await passwordWorks(OLD_PASSWORD)).toBe(false);
-    // Forgot password recovers the account.
-    await reset("recovered-password-13579");
-    expect(await passwordWorks("recovered-password-13579")).toBe(true);
-  });
-
-  it("a write whose held flag lapsed (transaction still open) is quarantined too", async () => {
-    const cookie = await signedIn();
-    const pause = pausePoint();
-    stage.beforePasswordWrite = pause.wait;
-    const changing = change(cookie);
-    await pause.reached;
-    // 26 s later: past the 25 s held window, before Prisma's 30 s timeout.
-    const now = performance.now();
-    vi.spyOn(performance, "now").mockImplementation(() => now + 26_000);
-    pause.release();
-
-    const res = await changing;
-    expect(res.status).toBe(409);
-    vi.restoreAllMocks();
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(sessionsOf()).toHaveLength(0);
-    expect(await passwordWorks(ATTACKER_PASSWORD)).toBe(false);
-    expect(await passwordWorks(OLD_PASSWORD)).toBe(false);
-  });
-
-  it("a reset whose UPDATE lands after its lock timed out is quarantined", async () => {
-    const pause = pausePoint();
-    stage.beforePasswordWrite = pause.wait;
-    resetSeq += 1;
-    const token = `reset-token-${resetSeq}`;
-    tables.db.verification?.push({
-      id: `v-reset-${resetSeq}`,
-      identifier: `reset-password:${token}`,
-      value: USER,
-      expiresAt: new Date(Date.now() + 3_600_000),
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    });
-    const resetting = send("/reset-password", { token, newPassword: ATTACKER_PASSWORD });
-    await pause.reached;
-    for (const expire of [...tables.expireTransactions]) expire();
-    pause.release();
-    const res = await resetting;
-    expect(res.status).toBeGreaterThanOrEqual(400);
-    expect(await passwordWorks(ATTACKER_PASSWORD)).toBe(false);
-    expect(await passwordWorks(OLD_PASSWORD)).toBe(false);
-    expect(sessionsOf()).toHaveLength(0);
-  });
-
-  it("answers 503 PASSWORD_WRITE_BUSY when the lock stays busy past the wait", async () => {
-    const cookie = await signedIn();
-    tables.locks.add(writeLock.passwordWriteLockKey(USER));
-    const request = post(
-      "/change-password",
-      { currentPassword: OLD_PASSWORD, newPassword: ATTACKER_PASSWORD },
-      cookie,
-    );
-    const res = await writeLock.withPasswordWriteLock(
-      "/change-password",
-      request,
-      () => auth.handler(request),
-      { getSession: (headers) => auth.api.getSession({ headers }), waitMs: 120 },
-    );
-    expect(res.status).toBe(503);
-    expect(await res.json()).toMatchObject({ code: "PASSWORD_WRITE_BUSY" });
-    tables.locks.clear();
     expect(await passwordWorks(OLD_PASSWORD)).toBe(true);
   });
 });

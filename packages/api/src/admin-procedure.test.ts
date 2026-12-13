@@ -407,53 +407,6 @@ describe("adminOr404Procedure", () => {
   });
 });
 
-// Companion-CLI credentials (docs/development.md). An API key never went through
-// sign-in or 2FA, so admin gates reject it even for a fully verified admin; a
-// device-flow session token is an ordinary session and still passes.
-describe("admin gates and CLI credentials", () => {
-  const verifiedAdmin = () =>
-    buildContext({ user: { role: "admin", emailVerified: true, twoFactorEnabled: true } });
-
-  it("adminProcedure rejects an API key with FORBIDDEN", async () => {
-    const client = createRouterClient(testRouter, {
-      context: { ...verifiedAdmin(), credential: "api-key" },
-    });
-
-    await expect(client.ping()).rejects.toSatisfy((error: ORPCError) => {
-      expect(error).toBeInstanceOf(ORPCError);
-      expect(error.code).toBe("FORBIDDEN");
-      expect(error.message).toBe("API keys cannot be used for admin access.");
-      return true;
-    });
-  });
-
-  it("adminOr404Procedure answers NOT_FOUND to an API key", async () => {
-    const client = createRouterClient(testRouter404, {
-      context: { ...verifiedAdmin(), credential: "api-key" },
-    });
-
-    await expect(client.ping()).rejects.toSatisfy((error: ORPCError) => {
-      expect(error.code).toBe("NOT_FOUND");
-      return true;
-    });
-  });
-
-  it("admits a verified admin on a device-flow session token", async () => {
-    const context = { ...verifiedAdmin(), credential: "session-token" as const };
-    await expect(createRouterClient(testRouter, { context }).ping()).resolves.toEqual({ ok: true });
-    await expect(createRouterClient(testRouter404, { context }).ping()).resolves.toEqual({
-      ok: true,
-    });
-  });
-
-  it("still lets an API key reach a non-admin protected procedure", async () => {
-    const client = createRouterClient(protectedRouter, {
-      context: { ...buildContext(), credential: "api-key" },
-    });
-    await expect(client.ping()).resolves.toEqual({ ok: true });
-  });
-});
-
 // The single admin rule every admin gate maps (requireAdmin, requireAdminOr404,
 // apps/server/src/admin-session-gate.ts). The ORDER is part of the contract:
 // each gate's status and message depend on which check fails first.
@@ -468,25 +421,18 @@ describe("checkAdminAuthority", () => {
   it("admits a verified admin with a second factor and returns the same session", async () => {
     const s = session(verifiedAdmin);
     await expect(checkAdminAuthority(s)).resolves.toEqual({ ok: true, session: s });
-    await expect(checkAdminAuthority(s, "session-token")).resolves.toEqual({
-      ok: true,
-      session: s,
-    });
   });
 
-  it("checks session, then ban, then API key, then email, then role, then 2FA", async () => {
-    await expect(checkAdminAuthority(null, "api-key")).resolves.toEqual({
+  it("checks session, then ban, then email, then role, then 2FA", async () => {
+    await expect(checkAdminAuthority(null)).resolves.toEqual({
       ok: false,
       reason: "unauthenticated",
     });
     // Every later check also fails here; the earliest one is reported.
     const worst = session({ role: "user", emailVerified: false, twoFactorEnabled: false });
-    await expect(
-      checkAdminAuthority(session({ ...worst.user, banned: true }), "api-key"),
-    ).resolves.toEqual({ ok: false, reason: "banned" });
-    await expect(checkAdminAuthority(worst, "api-key")).resolves.toEqual({
+    await expect(checkAdminAuthority(session({ ...worst.user, banned: true }))).resolves.toEqual({
       ok: false,
-      reason: "api-key",
+      reason: "banned",
     });
     await expect(checkAdminAuthority(worst)).resolves.toEqual({ ok: false, reason: "unverified" });
     await expect(
@@ -499,13 +445,13 @@ describe("checkAdminAuthority", () => {
 
   it("maps the earliest failure to requireAdmin's message", async () => {
     const ctx = buildContext({ user: { role: "user", emailVerified: false } });
-    await expect(
-      createRouterClient(testRouter, { context: { ...ctx, credential: "api-key" } }).ping(),
-    ).rejects.toSatisfy((error: ORPCError) => {
-      expect(error.code).toBe("FORBIDDEN");
-      expect(error.message).toBe("API keys cannot be used for admin access.");
-      return true;
-    });
+    await expect(createRouterClient(testRouter, { context: ctx }).ping()).rejects.toSatisfy(
+      (error: ORPCError) => {
+        expect(error.code).toBe("FORBIDDEN");
+        expect(error.message).toBe("Email verification required for admin access.");
+        return true;
+      },
+    );
   });
 
   it("refuses a banned admin, permanent or with a future expiry, from a cache-hit string too", async () => {
@@ -602,19 +548,6 @@ describe("banned users on every authenticated procedure", () => {
           return true;
         });
       }
-    }
-  });
-
-  it("refuses a banned user on an API key or device-flow credential too", async () => {
-    for (const credential of ["api-key", "session-token"] as const) {
-      const ctx = { ...buildContext({ user: { banned: true, banExpires: null } }), credential };
-      await expect(
-        createRouterClient(protectedRouter, { context: ctx }).ping(),
-        credential,
-      ).rejects.toSatisfy((error: ORPCError) => {
-        expect(error.code).toBe("UNAUTHORIZED");
-        return true;
-      });
     }
   });
 

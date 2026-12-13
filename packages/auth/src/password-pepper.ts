@@ -55,11 +55,6 @@ function deriveKey(secret: string): PepperKey {
   return { fingerprint: pepperFingerprint(secret), key: hkdf(secret, KEY_INFO, 32) };
 }
 
-/** True for a hash in Better-Auth's default (unsealed) scrypt format. */
-function isLegacyScryptHash(value: string): boolean {
-  return SCRYPT_HASH_PATTERN.test(value);
-}
-
 /** The fingerprint a sealed value names, or null when it is not a `pw1` value. */
 function sealedFingerprint(value: string): string | null {
   const parts = value.split(":");
@@ -73,8 +68,6 @@ type StoredPasswordKind =
   | "current"
   /** Sealed under BETTER_AUTH_SECRET_PREVIOUS: re-seal at startup. */
   | "previous"
-  /** Better-Auth's plain scrypt hash from before the pepper: seal at startup. */
-  | "legacy"
   /** Sealed under a key that is not configured: refuse to start. */
   | "unknown-key"
   /** A pw1 value with an invalid envelope. */
@@ -95,11 +88,13 @@ export type PasswordPepper = {
   isAuthentic(stored: string): boolean;
   classify(stored: string): StoredPasswordKind;
   /**
-   * Seal a legacy hash, or re-seal a previous-key value, under the current key.
+   * Re-seal a previous-key value under the current key.
    * Null for anything else (already current, unknown key, malformed, or a
    * previous-key value that fails authentication).
    */
   reseal(stored: string): string | null;
+  /** Prepare one discarded password hash, then seal it with a fresh nonce per recovery row. */
+  prepareRecoveryHash(): Promise<() => string>;
 };
 
 export type PasswordPepperSecrets = {
@@ -160,7 +155,7 @@ export function createPasswordPepper({
       decipher.setAAD(AAD);
       decipher.setAuthTag(tag);
       const inner = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
-      return isLegacyScryptHash(inner) ? inner : null;
+      return SCRYPT_HASH_PATTERN.test(inner) ? inner : null;
     } catch {
       return null;
     }
@@ -193,16 +188,20 @@ export function createPasswordPepper({
       const fingerprint = sealedFingerprint(stored);
       if (fingerprint === null) {
         if (stored.startsWith(`${PEPPER_PREFIX}:`)) return "corrupt";
-        return isLegacyScryptHash(stored) ? "legacy" : "malformed";
+        return "malformed";
       }
       if (fingerprint === current.fingerprint) return "current";
       if (previous && fingerprint === previous.fingerprint) return "previous";
       return "unknown-key";
     },
 
+    async prepareRecoveryHash() {
+      const inner = await hashPassword(randomBytes(32).toString("base64url"));
+      return () => seal(inner);
+    },
+
     reseal(stored) {
       const fingerprint = sealedFingerprint(stored);
-      if (fingerprint === null) return isLegacyScryptHash(stored) ? seal(stored) : null;
       if (!previous || fingerprint !== previous.fingerprint) return null;
       const inner = open(stored);
       return inner === null ? null : seal(inner);

@@ -1,8 +1,4 @@
-import {
-  announceUserBanned,
-  archiveUndoIdentifier,
-  lockUserCredentials,
-} from "@cockpit-context/auth/ban";
+import { announceUserBanned, lockUserCredentials } from "@cockpit-context/auth/ban";
 import prisma from "@cockpit-context/db";
 import { deleteRepository, REQUEST_LOCK_WAIT_MS, RepoError } from "@cockpit-context/repos";
 import { getRunEngine } from "@cockpit-context/runs";
@@ -42,11 +38,15 @@ export async function prepareUserDeletion(userId: string): Promise<void> {
   // The ban and the session deletion commit together, and the ban is announced
   // (closing open live streams and MCP exchanges) right after the commit: a
   // failing deletion can no longer leave a committed ban unannounced.
-  await withAdminRemovalGuard(userId, async (tx) => {
+  await withAdminRemovalGuard(userId, async (tx, target) => {
     await lockUserCredentials(tx, userId);
-    await tx.user.update({ where: { id: userId }, data: { banned: true, banExpires: null } });
+    // Invalidate earlier archive Undo actions, including writes in the same millisecond.
+    const updatedAt = new Date(Math.max(Date.now(), target.updatedAt.getTime() + 1));
+    await tx.user.update({
+      where: { id: userId },
+      data: { banned: true, banExpires: null, updatedAt },
+    });
     await tx.session.deleteMany({ where: { OR: [{ userId }, { impersonatedBy: userId }] } });
-    await tx.verification.deleteMany({ where: { identifier: archiveUndoIdentifier(userId) } });
   });
   announceUserBanned(userId);
   await stopUserRuns(userId);

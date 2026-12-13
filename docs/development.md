@@ -65,7 +65,7 @@ Password hashes use Better-Auth's scrypt, sealed with AES-256-GCM under a key de
 
 Stored format: `pw1:<16-hex key fingerprint>:<base64url(nonce || ciphertext || tag)>`. The fingerprint identifies the key without revealing it. The authenticated additional data (AAD) is `password-v1`. Better-Auth's password hooks receive no user id, so values are not bound to their row. A database writer can still swap two accounts' values.
 
-The server seals legacy unsealed hashes and authenticates every sealed value at startup, in one transaction under an advisory lock, before listening. Sign-in never accepts unsealed hashes. Corrupt values produce a startup warning with a count and the recovery command; startup still succeeds when no unknown keys remain. `pnpm doctor:app` reports fingerprints, counts, and structurally invalid envelopes without changing data. It does not receive the key in its database probe; cryptographic authenticity is checked at server start.
+The server authenticates every sealed value at startup, in one transaction under an advisory lock, before listening. Sign-in never accepts unsealed hashes. Corrupt values produce a startup warning with a count and the recovery command; startup still succeeds when no unknown keys remain. `pnpm doctor:app` reports fingerprints, counts, and structurally invalid envelopes without changing data. It does not receive the key in its database probe; cryptographic authenticity is checked at server start.
 
 To rotate the secret:
 
@@ -84,7 +84,7 @@ pnpm auth:pepper:reset-unusable                     # dry run: count and affecte
 pnpm auth:pepper:reset-unusable --confirm <count>   # exact count from the dry run
 ```
 
-For production or any non-local database, add `--allow-non-local` to both commands, with the server stopped. The command uses the same local database guard as maintenance scripts by default. It replaces only unusable password values with random passwords nobody knows, sealed under the current key. It keeps credential rows, legacy hashes, and authentic current/previous values. Start the server, then tell the listed users to use the normal forgot-password email flow. SMTP must work for that flow. Without SMTP, an administrator can issue a password link for non-admin users from Admin → Users; recovering an admin requires working SMTP.
+For production or any non-local database, add `--allow-non-local` to both commands, with the server stopped. The command uses the same local database guard as maintenance scripts by default. It replaces only unusable password values with random passwords nobody knows, sealed under the current key. It keeps credential rows and authentic current/previous values. Start the server, then tell the listed users to use the normal forgot-password email flow. SMTP must work for that flow. Without SMTP, an administrator can issue a password link for non-admin users from Admin → Users; recovering an admin requires working SMTP.
 
 **Backups:** `BETTER_AUTH_SECRET` also protects passwords. Back it up separately from the database and retain keys needed by older backups. A lost key requires the recovery procedure above for affected passwords. See [backup and restore](./backup-restore.md).
 
@@ -135,8 +135,7 @@ inside a batch, before query retries or final cache callbacks. It invalidates
 answers requested before that rejection and coalesces the same decoded error and
 concurrent failures into one fresh session verification. Session cookie caching is
 disabled globally, so ordinary session reads also consult the database. A failed
-verification keeps the targeted bypass and honors
-`Retry-After`. Queries do not retry 401s; unrelated errors retain their normal
+verification keeps the identity unverified and honors `Retry-After`. Queries do not retry 401s; unrelated errors retain their normal
 retry policy. A 403 does not trigger identity reconciliation. Live subscription
 rejections share this same coordinator.
 
@@ -146,8 +145,8 @@ Document-owned requests carry `X-Expected-User` from the document baseline. oRPC
 uses `fetchWithExpectedIdentity`; use that same transport for future raw cookie
 writes. The app has no upload surface. The `/rpc/*` middleware compares the raw
 cookie owner after rate limiting; Better Auth compares it in `hooks.before`,
-reusing the existing authoritative live-session check before policy filtering or
-password-reset side effects. A mismatch returns `409 {code:"IDENTITY_CHANGED"}`.
+reading the current database session before policy filtering or password-reset
+side effects. A mismatch returns `409 {code:"IDENTITY_CHANGED"}`.
 The client quarantines and replaces the document before any toast or form callback.
 Get-session and explicit sign-out are exempt. This consistency check grants no access.
 

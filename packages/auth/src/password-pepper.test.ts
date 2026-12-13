@@ -40,15 +40,15 @@ describe("createPasswordPepper", () => {
   });
 
   it("uses a fresh nonce even when re-sealing the same inner hash", async () => {
-    const first = current.reseal(legacy);
-    const second = current.reseal(legacy);
+    const first = rotating.reseal(stored);
+    const second = rotating.reseal(stored);
     expect(first).not.toBe(second);
     expect(first?.split(":")[2]?.slice(0, 16)).not.toBe(second?.split(":")[2]?.slice(0, 16));
     expect(await old.hash(PASSWORD)).not.toBe(stored);
   });
 
-  it("never verifies unsealed legacy hashes", async () => {
-    expect(old.classify(legacy)).toBe("legacy");
+  it("never verifies unsealed scrypt hashes", async () => {
+    expect(old.classify(legacy)).toBe("malformed");
     expect(await old.verify({ hash: legacy, password: PASSWORD })).toBe(false);
   });
 
@@ -81,12 +81,6 @@ describe("createPasswordPepper", () => {
     const next = rotating.reseal(stored);
     expect(next).not.toBeNull();
     expect(current.classify(next ?? "")).toBe("current");
-    expect(await current.verify({ hash: next ?? "", password: PASSWORD })).toBe(true);
-  });
-
-  it("seals legacy hashes under the current key", async () => {
-    const next = rotating.reseal(legacy);
-    expect(next).not.toBeNull();
     expect(await current.verify({ hash: next ?? "", password: PASSWORD })).toBe(true);
   });
 

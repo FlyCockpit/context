@@ -61,7 +61,7 @@ test("password pepper reports current key and counts, and passes only fingerprin
   const { result, calls } = check({ rows: [{ kind: "current", fingerprint, count: 7 }] });
   assert.equal(result.status, "ok");
   assert.match(result.detail, new RegExp(`ok \\(key fp ${fingerprint}\\)`));
-  assert.match(result.detail, /current 7, previous 0, legacy 0, malformed 0, unknown 0/);
+  assert.match(result.detail, /current 7, previous 0, malformed 0, unknown 0/);
   const call = calls[0];
   assert.ok(call);
   assert.equal(call.filter, "@cockpit-context/db");
@@ -75,12 +75,11 @@ test("password pepper reports current key and counts, and passes only fingerprin
   assert.doesNotMatch(call.script, /UPDATE|DELETE|INSERT/);
 });
 
-test("password pepper warns about previous, legacy, and malformed hashes", () => {
+test("password pepper warns about previous and malformed hashes", () => {
   const { result, calls } = check({
     previous: previousSecret,
     rows: [
       { kind: "previous", fingerprint: previousFingerprint, count: 2 },
-      { kind: "legacy", fingerprint: "", count: 3 },
       { kind: "malformed", fingerprint: "", count: 1 },
     ],
   });
@@ -90,7 +89,6 @@ test("password pepper warns about previous, legacy, and malformed hashes", () =>
       `2 hashes still under previous key ${previousFingerprint}; keep BETTER_AUTH_SECRET_PREVIOUS set and restart all servers to re-wrap`,
     ),
   );
-  assert.match(result.hint ?? "", /3 hashes not yet sealed; the next server start seals them/);
   assert.match(result.hint ?? "", /1 malformed password values/);
   assert.equal(calls[0]?.env.PEPPER_PREVIOUS_FP, previousFingerprint);
   assert.equal(JSON.stringify({ result, calls }).includes(previousSecret), false);
@@ -178,10 +176,7 @@ test("password pepper reports invalid envelopes separately from key inventory", 
     ],
   });
   assert.equal(result.status, "warn");
-  assert.match(
-    result.detail,
-    /current 2, previous 0, legacy 0, malformed 0, unknown 0, invalid envelopes 8/,
-  );
+  assert.match(result.detail, /current 2, previous 0, malformed 0, unknown 0, invalid envelopes 8/);
   assert.match(
     result.hint ?? "",
     /8 structurally invalid password envelopes; run pnpm auth:pepper:reset-unusable/,

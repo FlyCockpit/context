@@ -2,7 +2,7 @@ vi.mock("@cockpit-context/env/shared", () => ({ env: { DATABASE_POOL_MAX: 10 } }
 
 import type prisma from "@cockpit-context/db";
 import type { Prisma } from "@cockpit-context/db";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createPasswordPepper } from "./password-pepper";
 import {
@@ -19,8 +19,8 @@ const rotating = createPasswordPepper({
   secret: "disposable-new-unit-test-key-9876543210",
   previousSecret: "disposable-old-unit-test-key-0123456789",
 });
-// Valid Better-Auth shape; conversion does no scrypt and needs no plaintext.
-const legacy = `${"01".repeat(16)}:${"23".repeat(64)}`;
+// A raw scrypt value is an unusable credential.
+const unsealed = `${"01".repeat(16)}:${"23".repeat(64)}`;
 type Row = { id: string; userId: string; password: string | null };
 type InputRow = Omit<Row, "userId"> & { userId?: string };
 const log = { info: vi.fn(), warn: vi.fn() };
@@ -76,11 +76,11 @@ function database(initial: InputRow[], racedId?: string, racedValue = "concurren
 beforeEach(() => vi.clearAllMocks());
 
 describe("syncPasswordPepper", () => {
-  it("seals legacy, re-wraps previous, leaves current, and counts corrupt values", async () => {
+  it("re-wraps previous, leaves current, and reports unusable values", async () => {
     const previous = await old.hash("unit-test-password-123");
     const sealed = await current.hash("unit-test-password-456");
     const { db, tx, rows } = database([
-      { id: "a", password: legacy },
+      { id: "a", password: unsealed },
       { id: "b", password: previous },
       { id: "c", password: sealed },
       { id: "d", password: "malformed" },
@@ -89,19 +89,19 @@ describe("syncPasswordPepper", () => {
     ]);
     await expect(syncPasswordPepper(db, rotating, log)).resolves.toEqual({
       fingerprint: current.fingerprint,
-      sealed: 1,
       resealed: 1,
-      malformed: 1,
+      malformed: 2,
       corrupt: 1,
       remainingPrevious: 1,
     });
     expect(
-      rows.slice(0, 3).every((row) => current.classify(row.password ?? "") === "current"),
+      rows.slice(1, 3).every((row) => current.classify(row.password ?? "") === "current"),
     ).toBe(true);
+    expect(rows[0]?.password).toBe(unsealed);
     expect(rows[2]?.password).toBe(sealed);
     expect(tx.account.updateMany).toHaveBeenCalledWith({
-      where: { id: "a", password: legacy },
-      data: { password: rows[0]?.password },
+      where: { id: "b", password: previous },
+      data: { password: rows[1]?.password },
     });
     expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
       tx.account.findMany.mock.invocationCallOrder[0] ?? 0,
@@ -118,7 +118,7 @@ describe("syncPasswordPepper", () => {
     expect(tx.account.count.mock.invocationCallOrder[0]).toBeGreaterThan(
       tx.account.updateMany.mock.invocationCallOrder.at(-1) ?? 0,
     );
-    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("2 stored password value(s)"));
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("3 stored password value(s)"));
   });
 
   it("does not claim completion with a corrupt previous row, then refuses without the previous key", async () => {
@@ -137,8 +137,8 @@ describe("syncPasswordPepper", () => {
   });
 
   it("counts a concurrent replacement with another valid previous-key hash", async () => {
-    const first = old.reseal(legacy) ?? "";
-    const replacement = old.reseal(legacy) ?? "";
+    const first = await old.hash("unit-test-password-123");
+    const replacement = await old.hash("unit-test-password-123");
     const { db, rows } = database([{ id: "a", password: first }], "a", replacement);
     const result = await syncPasswordPepper(db, rotating, log);
     expect(result).toMatchObject({ resealed: 0, remainingPrevious: 1 });
@@ -151,7 +151,7 @@ describe("syncPasswordPepper", () => {
   });
 
   it("validates all current-key values, warns on corrupt envelopes, and still starts", async () => {
-    const valid = current.reseal(legacy) ?? "";
+    const valid = await current.hash("unit-test-password-123");
     const parts = valid.split(":");
     const bytes = Buffer.from(parts[2] ?? "", "base64url");
     bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 1;
@@ -176,14 +176,15 @@ describe("syncPasswordPepper", () => {
   });
 
   it("pages past 500 converted rows with an id keyset", async () => {
+    const previous = await old.hash("unit-test-password-123");
     const { db, tx, rows } = database(
       Array.from({ length: 1001 }, (_, i) => ({
         id: String(i).padStart(4, "0"),
-        password: legacy,
+        password: previous,
       })),
     );
-    const result = await syncPasswordPepper(db, current, log);
-    expect(result.sealed).toBe(1001);
+    const result = await syncPasswordPepper(db, rotating, log);
+    expect(result.resealed).toBe(1001);
     expect(tx.account.findMany).toHaveBeenCalledTimes(3);
     expect(tx.account.findMany.mock.calls.map(([args]) => args?.where?.id)).toEqual([
       undefined,
@@ -196,17 +197,15 @@ describe("syncPasswordPepper", () => {
       ),
     ).toBe(true);
     expect(rows.every((row) => current.classify(row.password ?? "") === "current")).toBe(true);
-    expect(log.info.mock.calls.some(([line]) => /re-wrapped|can now be removed/.test(line))).toBe(
-      false,
-    );
   });
 
   it("does not count or overwrite a concurrent password change", async () => {
-    const { db, tx, rows } = database([{ id: "a", password: legacy }], "a");
-    const result = await syncPasswordPepper(db, current, log);
-    expect(tx.account.updateMany.mock.calls[0]?.[0].where).toEqual({ id: "a", password: legacy });
+    const previous = await old.hash("unit-test-password-123");
+    const { db, tx, rows } = database([{ id: "a", password: previous }], "a");
+    const result = await syncPasswordPepper(db, rotating, log);
+    expect(tx.account.updateMany.mock.calls[0]?.[0].where).toEqual({ id: "a", password: previous });
     expect(rows[0]?.password).toBe("concurrently-changed");
-    expect(result.sealed).toBe(0);
+    expect(result.resealed).toBe(0);
   });
 
   it("rolls back on unknown keys and never reports conversions or secrets", async () => {
@@ -215,7 +214,7 @@ describe("syncPasswordPepper", () => {
     const foreignHash = await foreign.hash("unit-test-password-123");
     const oldHash = await old.hash("unit-test-password-123");
     const { db, rows } = database([
-      { id: "a", password: legacy },
+      { id: "a", password: unsealed },
       { id: "b", password: foreignHash },
       { id: "c", password: oldHash },
       { id: "d", password: foreignHash },
@@ -231,7 +230,7 @@ describe("syncPasswordPepper", () => {
     expect(error.message).toContain("BETTER_AUTH_SECRET_PREVIOUS");
     expect(error.message.includes(foreignSecret)).toBe(false);
     expect(error.message).toContain("those passwords must be reset");
-    expect(rows[0]?.password).toBe(legacy);
+    expect(rows[0]?.password).toBe(unsealed);
     expect(log.info).not.toHaveBeenCalled();
     expect(log.warn).not.toHaveBeenCalled();
   });
@@ -245,7 +244,9 @@ describe("syncPasswordPepper", () => {
   });
 
   it("declares completion after re-wrapping every previous value and starts without the previous key", async () => {
-    const { db, rows } = database([{ id: "a", password: old.reseal(legacy) }]);
+    const { db, rows } = database([
+      { id: "a", password: await old.hash("unit-test-password-123") },
+    ]);
     await expect(syncPasswordPepper(db, rotating, log)).resolves.toMatchObject({
       resealed: 1,
       remainingPrevious: 0,
@@ -262,23 +263,29 @@ describe("syncPasswordPepper", () => {
 });
 
 describe("resetUnusablePasswords", () => {
-  function fixture() {
-    const valid = current.reseal(legacy) ?? "";
-    const previous = old.reseal(legacy) ?? "";
+  let valid: string;
+  let previous: string;
+  let foreignHash: string;
+  beforeAll(async () => {
+    valid = await current.hash("unit-test-password-123");
+    previous = await old.hash("unit-test-password-123");
     const foreign = createPasswordPepper({ secret: "disposable-foreign-recovery-key-0123456789" });
+    foreignHash = await foreign.hash("unit-test-password-123");
+  });
+  function fixture() {
     return database([
-      { id: "a", password: foreign.reseal(legacy) },
+      { id: "a", password: foreignHash },
       { id: "b", password: `pw1:${current.fingerprint}:!` },
       { id: "c", password: `pw1:${old.fingerprint}:!` },
       { id: "d", password: "malformed" },
-      { id: "e", password: legacy },
+      { id: "e", password: unsealed },
       { id: "f", password: valid },
       { id: "g", password: previous },
       { id: "h", password: null },
     ]);
   }
 
-  it.each([undefined, 0, 3, 5])("changes nothing for confirm=%s", async (confirm) => {
+  it.each([undefined, 0, 4, 6])("changes nothing for confirm=%s", async (confirm) => {
     const { db, tx, rows } = fixture();
     const before = rows.map((row) => row.password);
     const result = await resetUnusablePasswords(
@@ -287,8 +294,8 @@ describe("resetUnusablePasswords", () => {
       confirm === undefined ? {} : { confirm },
     );
     expect(result).toEqual({
-      count: 4,
-      userIds: ["user-a", "user-b", "user-c", "user-d"],
+      count: 5,
+      userIds: ["user-a", "user-b", "user-c", "user-d", "user-e"],
       reset: 0,
     });
     expect(rows.map((row) => row.password)).toEqual(before);
@@ -298,31 +305,26 @@ describe("resetUnusablePasswords", () => {
   it("replaces only unusable rows with authentic current-key passwords on exact confirmation", async () => {
     const { db, tx, rows } = fixture();
     const before = rows.map((row) => row.password);
-    const hash = vi.spyOn(rotating, "hash");
-    try {
-      const result = await resetUnusablePasswords(db, rotating, { confirm: 4 });
-      expect(result).toMatchObject({ count: 4, reset: 4 });
-      expect(rows.slice(0, 4).every((row) => current.isAuthentic(row.password ?? ""))).toBe(true);
-      expect(new Set(rows.slice(0, 4).map((row) => row.password)).size).toBe(4);
-      expect(rows.slice(4).map((row) => row.password)).toEqual(before.slice(4));
-      // One scrypt for the batch (better-auth/crypto directly), sealed per row
-      // with a fresh nonce: the pepper's per-password hash is never called.
-      expect(hash).not.toHaveBeenCalled();
-      expect(tx.$executeRaw.mock.calls[0]?.[1]).toBe("password-pepper");
-      expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
-        tx.account.findMany.mock.invocationCallOrder[0] ?? 0,
-      );
-      for (const [args] of tx.account.updateMany.mock.calls) {
-        const index = rows.findIndex((row) => row.id === args.where?.id);
-        expect(args.where?.password).toBe(before[index]);
-      }
-    } finally {
-      hash.mockRestore();
+    const prepare = vi.spyOn(rotating, "prepareRecoveryHash");
+    const result = await resetUnusablePasswords(db, rotating, { confirm: 5 });
+    expect(prepare).toHaveBeenCalledOnce();
+    prepare.mockRestore();
+    expect(result).toMatchObject({ count: 5, reset: 5 });
+    expect(rows.slice(0, 5).every((row) => current.isAuthentic(row.password ?? ""))).toBe(true);
+    expect(new Set(rows.slice(0, 5).map((row) => row.password)).size).toBe(5);
+    expect(rows.slice(5).map((row) => row.password)).toEqual(before.slice(5));
+    expect(tx.$executeRaw.mock.calls[0]?.[1]).toBe("password-pepper");
+    expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.account.findMany.mock.invocationCallOrder[0] ?? 0,
+    );
+    for (const [args] of tx.account.updateMany.mock.calls) {
+      const index = rows.findIndex((row) => row.id === args.where?.id);
+      expect(args.where?.password).toBe(before[index]);
     }
   });
 
   it("preserves a concurrent recovery and reports the actual update count", async () => {
-    const replacement = current.reseal(legacy) ?? "";
+    const replacement = await current.hash("unit-test-password-123");
     const { db, rows } = database([{ id: "a", password: "malformed" }], "a", replacement);
     await expect(resetUnusablePasswords(db, current, { confirm: 1 })).resolves.toMatchObject({
       count: 1,
@@ -332,7 +334,7 @@ describe("resetUnusablePasswords", () => {
   });
 
   it("pages over authentic rows to find unusable rows and deduplicates user ids", async () => {
-    const valid = current.reseal(legacy);
+    const valid = await current.hash("unit-test-password-123");
     const { db, tx } = database(
       Array.from({ length: 501 }, (_, i) => ({
         id: String(i).padStart(4, "0"),

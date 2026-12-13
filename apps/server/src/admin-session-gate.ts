@@ -43,24 +43,7 @@ export async function requireVerifiedAdminSession(
     };
   }
 
-  // The admin plugin only rejects a banned user when a session is CREATED
-  // (`session.create.before`), never on `getSession` — so nothing downstream of
-  // here notices a ban on its own; checkAdminAuthority's ban check does.
-  //
-  // Be precise about what that does and does not buy, because the obvious
-  // reading is wrong. It does NOT close the 60s cookie-cache window: on a cache
-  // hit `getSession` returns the cached user verbatim without touching the DB,
-  // so `banned` is the stale pre-ban value and the check sees false. What
-  // actually closes that window is that both ban paths delete the session rows,
-  // so once the cache lapses the request 401s anyway.
-  //
-  // What it does buy is coverage for a ban applied WITHOUT clearing sessions —
-  // a direct DB update, a future admin path that forgets to, or a session minted
-  // between the two statements. Defense in depth.
-  //
-  // The one admin rule (checkAdminAuthority in @cockpit-context/api, shared
-  // with requireAdmin / requireAdminOr404). Cookie-only, so no credential is
-  // passed: an API key never reaches this gate.
+  // The shared rule checks the current user’s ban, role, email and second factor.
   const authority = await checkAdminAuthority(session);
   if (!authority.ok) {
     if (authority.reason === "unauthenticated") {

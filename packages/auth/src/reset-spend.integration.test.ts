@@ -15,8 +15,8 @@ const fixture = vi.hoisted(() => {
   let connections = 0;
   const controls = { injectLateRows: false, failAfterCallback: false };
   let peak = 0;
-  let lockBarrier: ((key: string) => Promise<void>) | undefined;
   let sessionSweepBarrier: (() => Promise<void>) | undefined;
+  let lockBarrier: (() => Promise<void>) | undefined;
   let readBarrier: ((where: Row) => void) | undefined;
   const match = (row: Row, where: Row): boolean =>
     Object.entries(where ?? {}).every(([key, value]) => {
@@ -122,7 +122,7 @@ const fixture = vi.hoisted(() => {
         );
       }
       events.push(key);
-      if (key?.startsWith("password-write:")) await lockBarrier?.(key);
+      if (_sql.join("").includes("pg_advisory_xact_lock(1936028274")) await lockBarrier?.();
       return 1;
     },
     $queryRaw: async () => [{ locked: true }],
@@ -273,9 +273,7 @@ const { openLiveStream } = await vi.importActual<{
     release: () => void;
   }>;
 }>("../../api/src/lib/live-streams");
-const { handlePasswordAuthRequest } = await import("./password-auth-handler");
-const { withPasswordWriteLock } = await import("./password-write-lock");
-const { releaseSlots, tryAcquireSlots } = await import("./lock-slots");
+const { handlePasswordAuthRequest } = await import("./password-sign-in-fence");
 const { withPasswordSignInFence } = await import("./password-sign-in-fence");
 const { recordResetLinkMailed } = await import("./password-reset-links");
 const { createEmailVerificationToken, createAuthEndpoint } = await import("better-auth/api");
@@ -380,7 +378,7 @@ describe("selective reset spend and activation through production hooks", () => 
       expect((await losing).status).toBe(400);
       expect(user().emailVerified).toBe(first === "mailed");
       expect(credential().password).toBe(`hash:${first}-password-12345`);
-      expect(fixture.peak()).toBeLessThanOrEqual(2); // pool 3, one ordinary connection remains
+      expect(fixture.peak()).toBe(1);
     },
   );
   it.each(["shown", "verify"])(
@@ -613,150 +611,10 @@ describe("selective reset spend and activation through production hooks", () => 
       where: [{ field: "email", value: email }],
       update: { emailVerified: true },
     });
-    expect(fixture.events[0]).toBe(`password-write:${userId}`);
+    expect(fixture.events[0]).toBe(userId);
     expect(fixture.events.indexOf(`set-password-link:${userId}`)).toBeGreaterThan(0);
     expect(user().emailVerified).toBe(true);
     expect(fixture.tables.verification).toEqual([]);
-  });
-  it("activation competitors progress locally before the real reset consumes its reserved slot", async () => {
-    await link("mailed", true);
-    await link("competing");
-    fixture.tables.user!.push({ id: "other", email: "other@example.test", emailVerified: false });
-    const entered = deferred();
-    const release = deferred();
-    const resetQueued = deferred();
-    const order: string[] = [];
-    let first!: Promise<unknown>;
-    let second!: Promise<unknown>;
-    const activate = () =>
-      context.adapter.update({
-        model: "user",
-        where: [{ field: "id", value: "other" }],
-        update: { emailVerified: true },
-      });
-    let paused = false;
-    fixture.setLockBarrier(async (key) => {
-      if (key !== "password-write:other" || paused) return;
-      paused = true;
-      entered.resolve();
-      await release.promise;
-    });
-    hash.mockImplementationOnce(async (password) => {
-      // Both calls inherit the actual password holder's ALS reservation.
-      first = activate().then(() => {
-        order.push("first");
-      });
-      await entered.promise;
-      second = activate().then(() => {
-        order.push("second");
-      });
-      return `hash:${password}`;
-    });
-    const transaction = context.adapter.transaction.bind(context.adapter);
-    const spy = vi.spyOn(context.adapter, "transaction").mockImplementation((callback) => {
-      const result = transaction(callback);
-      resetQueued.resolve();
-      return result;
-    });
-    const spending = reset("mailed");
-    try {
-      await resetQueued.promise;
-      expect(fixture.connections()).toBe(2);
-      expect(fixture.events.filter((key) => key === "password-write:other")).toHaveLength(1);
-      release.resolve();
-      // This bound detects the local/global self-deadlock, not race ordering.
-      await expect(
-        Promise.race([
-          spending.then((response) => response.status),
-          new Promise<string>((resolve) => {
-            const timer = setTimeout(() => resolve("reset stalled"), 1_000);
-            timer.unref();
-          }),
-        ]),
-      ).resolves.toBe(200);
-      await Promise.all([first, second]);
-      expect(order).toEqual(["first", "second"]);
-      expect(user().emailVerified).toBe(true);
-      expect(credential().password).toBe("hash:mailed-password-12345");
-      expect(fixture.tables.verification).toEqual([]);
-      expect(fixture.peak()).toBeLessThanOrEqual(2);
-    } finally {
-      release.resolve();
-      spy.mockRestore();
-    }
-  });
-
-  it("an activation borrower stays charged after its password holder exits and a queued reset progresses", async () => {
-    await link("mailed", true);
-    fixture.tables.user!.push({ id: "other", email: "other@example.test", emailVerified: false });
-    const entered = deferred();
-    const release = deferred();
-    let activation!: Promise<unknown>;
-    fixture.setLockBarrier(async (key) => {
-      if (key !== "password-write:other") return;
-      entered.resolve();
-      await release.promise;
-    });
-    await withPasswordWriteLock(
-      "/admin/set-user-password",
-      new Request("https://app.example.test/api/auth/admin/set-user-password", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ userId }),
-      }),
-      async () => {
-        activation = context.adapter.update({
-          model: "user",
-          where: [{ field: "id", value: "other" }],
-          update: { emailVerified: true },
-        });
-        await entered.promise;
-        return new Response("holder finished");
-      },
-      { getSession: async () => null },
-    );
-    try {
-      expect(fixture.connections()).toBe(1);
-      const pairAvailable = tryAcquireSlots(2);
-      if (pairAvailable) releaseSlots(2);
-      expect(pairAvailable).toBe(false);
-      expect(tryAcquireSlots()).toBe(true);
-      releaseSlots();
-      const queued = deferred();
-      fixture.setReadBarrier((where) => {
-        if (where.identifier === "reset-password:mailed") queued.resolve();
-      });
-      const spending = reset("mailed");
-      await queued.promise;
-      expect(credential().password).toBe("hash:prior-password");
-      release.resolve();
-      await activation;
-      expect((await spending).status).toBe(200);
-      expect(credential().password).toBe("hash:mailed-password-12345");
-      expect(fixture.peak()).toBeLessThanOrEqual(2);
-    } finally {
-      release.resolve();
-      await activation;
-    }
-    expect(tryAcquireSlots(2)).toBe(true);
-    releaseSlots(2);
-  });
-
-  it("does not run queued account after-hooks for a reset transaction that rolled back", async () => {
-    await link("mailed", true);
-    const hooks = context.options.databaseHooks!.account!.update!;
-    const after = vi.spyOn(hooks, "after");
-    fixture.controls.failAfterCallback = true;
-    try {
-      expect((await reset("mailed")).status).toBe(500);
-      expect(after).not.toHaveBeenCalled();
-      expect(user().emailVerified).toBe(false);
-      expect(credential().password).toBe("hash:prior-password");
-      expect((await reset("mailed")).status).toBe(200);
-      expect(after).toHaveBeenCalledOnce();
-    } finally {
-      after.mockRestore();
-    }
   });
   it("rolls back token, proof and verification when the password commit fails", async () => {
     await link("mailed", true);

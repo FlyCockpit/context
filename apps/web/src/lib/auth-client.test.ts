@@ -413,25 +413,9 @@ describe("follow-up session reconciliation", () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it("a private401 bypasses a revoked cookie cache once; ordinary refreshes keep the cache", async () => {
-    const { reportSessionRejected, needsAuthoritativeSessionCheck } = await import(
-      "./document-identity"
-    );
-    const urls: URL[] = [];
-    fetchMock.mockImplementation(async (input) => {
-      const url = new URL(String(input));
-      urls.push(url);
-      // Mirrors Better Auth's get-session shouldUseCookieCache decision:
-      // the cached A session survives revocation until authoritative lookup.
-      return Response.json(
-        url.searchParams.get("disableCookieCache") === "true"
-          ? null
-          : { user: { id: "a" }, session: { expiresAt: "2099-01-01T00:00:00.000Z" } },
-      );
-    });
-    const ordinary = await authClient.getSession();
-    expect(ordinary.data?.user.id).toBe("a");
-    expect(urls[0]?.searchParams.has("disableCookieCache")).toBe(false);
+  it("a private 401 triggers one fresh probe and replaces a signed-out document", async () => {
+    const { reportSessionRejected } = await import("./document-identity");
+    fetchMock.mockResolvedValue(Response.json(null));
     mounted.refetch.mockImplementation(async () => {
       const answer = await authClient.getSession();
       mounted.readIdentity.mockReturnValue(answer.data?.user.id ?? null);
@@ -439,9 +423,7 @@ describe("follow-up session reconciliation", () => {
     reportSessionRejected();
     reportSessionRejected();
     await settle();
-    expect(urls).toHaveLength(2);
-    expect(urls[1]?.searchParams.get("disableCookieCache")).toBe("true");
-    expect(needsAuthoritativeSessionCheck()).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
@@ -470,16 +452,11 @@ describe("follow-up session reconciliation", () => {
     await vi.advanceTimersByTimeAsync(260);
     await settle();
     expect(mounted.refetch).toHaveBeenCalledTimes(2);
-    expect(
-      new URL(String(fetchMock.mock.calls[0]?.[0])).searchParams.get("disableCookieCache"),
-    ).toBe("true");
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it("failed authoritative checks retain the bypass and Retry-After coalescing", async () => {
-    const { reportSessionRejected, needsAuthoritativeSessionCheck } = await import(
-      "./document-identity"
-    );
+  it("a failed probe keeps the identity unverified and coalesces retries", async () => {
+    const { reportSessionRejected } = await import("./document-identity");
     const { recordSessionRetryAfter } = await import("./session-retry");
     mounted.refetch.mockImplementation(async () => {
       const answer = await authClient.getSession();
@@ -490,7 +467,7 @@ describe("follow-up session reconciliation", () => {
     );
     reportSessionRejected();
     await settle();
-    expect(needsAuthoritativeSessionCheck()).toBe(true);
+    expect(isDocumentIdentityUnverified()).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     recordSessionRetryAfter(new Response(null, { status: 429, headers: { "Retry-After": "60" } }));
     reportSessionRejected();
@@ -549,7 +526,7 @@ describe("lazy verifier lifecycle", () => {
     expect(isDocumentReplaced()).toBe(true);
   });
 
-  it("a valid authoritative same-A answer does not log out and subsequent probes keep normal cookie caching", async () => {
+  it("a fresh same-user answer keeps the current document", async () => {
     const { reportSessionRejected } = await import("./document-identity");
     fetchMock.mockImplementation(async () =>
       Response.json({ user: { id: "a" }, session: { expiresAt: "2099-01-01T00:00:00.000Z" } }),
@@ -560,14 +537,8 @@ describe("lazy verifier lifecycle", () => {
     });
     reportSessionRejected();
     await settle();
-    expect(
-      new URL(String(fetchMock.mock.calls[0]?.[0])).searchParams.get("disableCookieCache"),
-    ).toBe("true");
     expect(reload).not.toHaveBeenCalled();
-    await authClient.getSession();
-    expect(
-      new URL(String(fetchMock.mock.calls[1]?.[0])).searchParams.has("disableCookieCache"),
-    ).toBe(false);
+    expect(isDocumentIdentityUnverified()).toBe(false);
   });
 });
 
@@ -575,9 +546,7 @@ describe("production decoded RPC401 and QueryCache path", () => {
   it("propagates a decoded SSR 401 without mutating document identity state", async () => {
     const { ORPCError, os } = await import("@orpc/server");
     const { RPCHandler } = await import("@orpc/server/fetch");
-    const { identityVerificationGeneration, needsAuthoritativeSessionCheck } = await import(
-      "./document-identity"
-    );
+    const { identityVerificationGeneration } = await import("./document-identity");
     const handler = new RPCHandler({
       settings: {
         getAll: os.handler(() => {
@@ -598,7 +567,6 @@ describe("production decoded RPC401 and QueryCache path", () => {
       const rejection = expect(promise).rejects.toMatchObject({ code: "UNAUTHORIZED" });
       await vi.advanceTimersByTimeAsync(0);
       await rejection;
-      expect(needsAuthoritativeSessionCheck()).toBe(false);
       expect(isDocumentIdentityUnverified()).toBe(false);
       expect(identityVerificationGeneration()).toBe(since);
       expect(mounted.refetch).not.toHaveBeenCalled();
@@ -679,7 +647,7 @@ describe("production decoded RPC401 and QueryCache path", () => {
       await settle();
       expect(mounted.refetch).toHaveBeenCalledTimes(2);
       expect(sessionUrls).toHaveLength(1);
-      expect(sessionUrls[0]?.searchParams.get("disableCookieCache")).toBe("true");
+
       expect(reload).toHaveBeenCalledTimes(1);
       client.clear();
     },
@@ -764,11 +732,9 @@ describe("authoritative retry after failure", () => {
     "accepts the scheduled %s answer despite a later distinct decoded401",
     async (identity) => {
       for (const cleanup of mounted.cleanups.splice(0)) cleanup();
-      const {
-        reportSessionRejected,
-        identityVerificationGeneration,
-        needsAuthoritativeSessionCheck,
-      } = await import("./document-identity");
+      const { reportSessionRejected, identityVerificationGeneration } = await import(
+        "./document-identity"
+      );
       let finish!: (response: Response) => void;
       fetchMock
         .mockResolvedValueOnce(
@@ -785,7 +751,7 @@ describe("authoritative retry after failure", () => {
       await settle();
       const since = identityVerificationGeneration();
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(needsAuthoritativeSessionCheck()).toBe(true);
+      expect(isDocumentIdentityUnverified()).toBe(true);
       await vi.advanceTimersByTimeAsync(59_999);
       expect(fetchMock).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1);
@@ -799,7 +765,6 @@ describe("authoritative retry after failure", () => {
       await settle();
       await vi.advanceTimersByTimeAsync(1_000);
       expect(fetchMock).toHaveBeenCalledTimes(2);
-      expect(needsAuthoritativeSessionCheck()).toBe(false);
       expect(reload).toHaveBeenCalledTimes(identity === "a" ? 0 : 1);
       if (identity === "a") expect(isDocumentIdentityUnverified()).toBe(false);
     },
@@ -844,7 +809,7 @@ describe("delayed batch401 during an authoritative failure retry", () => {
         const request = new Request(input, init);
         if (request.url.includes("/get-session")) {
           probes++;
-          expect(new URL(request.url).searchParams.get("disableCookieCache")).toBe("true");
+
           return probes === 1
             ? Response.json({ message: "temporary" }, { status: 503 })
             : retryResponse;

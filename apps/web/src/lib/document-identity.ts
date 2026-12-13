@@ -237,11 +237,6 @@ export async function admitRouteIdentity(
   since: number = verificationGeneration,
 ): Promise<void> {
   if (resolution.status !== "resolved" || since !== verificationGeneration) return;
-  if (authoritativeSessionRequired) {
-    await (await import("./auth-client")).checkDocumentSession();
-    if (authoritativeSessionRequired) throw new Error("Route session unavailable");
-    if (since !== verificationGeneration) return;
-  }
   const identity = resolution.session?.user.id ?? null;
   if (!observeDocumentIdentity(identity)) {
     // The server just confirmed this document's own identity.
@@ -401,6 +396,7 @@ export function identityVerificationGeneration(): number {
 export function confirmDocumentIdentityFresh(since: number): void {
   if (since !== verificationGeneration) return;
   peerChangePending = false;
+  sessionRejectionPending = false;
   setIdentityUnverified(false);
 }
 
@@ -422,14 +418,7 @@ let sessionCheckPending = false;
  * elsewhere replaces the document instead of leaving one error toast per
  * query. Without an app watcher, the lazy document verifier handles it.
  */
-let authoritativeSessionRequired = false;
-export function needsAuthoritativeSessionCheck(): boolean {
-  return authoritativeSessionRequired;
-}
-export function confirmAuthoritativeSessionCheck(since: number): void {
-  if (since === verificationGeneration) authoritativeSessionRequired = false;
-}
-
+let sessionRejectionPending = false;
 let reportedRejections = new WeakSet<object>();
 
 /** Keep normal query retry limits, but reconcile the first decoded auth failure. */
@@ -446,12 +435,9 @@ export function reportSessionRejected(error?: unknown): void {
     if (reportedRejections.has(error)) return;
     reportedRejections.add(error);
   }
-  // A private401 is stronger than the cookie cache: reject pre-rejection
-  // answers and bypass that cache only until an authoritative check succeeds.
-  // Delayed batch items and a failure retry belong to that same obligation;
-  // they must join, rather than invalidate, its fresh authoritative probe.
-  if (!authoritativeSessionRequired) {
-    authoritativeSessionRequired = true;
+  // Invalidate older answers once per outstanding session recheck.
+  if (!sessionRejectionPending) {
+    sessionRejectionPending = true;
     markIdentityUnverified();
   }
   requestSessionCheck();
@@ -604,6 +590,6 @@ export function resetDocumentIdentityForTests(
   restoreWatched = false;
   anonymousOnlyPath = undefined;
   peerChangePending = false;
-  authoritativeSessionRequired = false;
+  sessionRejectionPending = false;
   reportedRejections = new WeakSet<object>();
 }

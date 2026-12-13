@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { betterAuth } from "better-auth";
 import { beforeEach, expect, it, type MockInstance, vi } from "vitest";
 
@@ -19,7 +18,7 @@ const { default: prisma } = await import("@cockpit-context/db");
 const db = vi.mocked(prisma, { deep: true });
 const { createCredentialSetupAdapter } = await import("./credential-setup-adapter");
 const { withPasswordWriteLock, passwordWriteLockHeld } = await import("./password-write-lock");
-const { handlePasswordAuthRequest } = await import("./password-auth-handler");
+const { handlePasswordAuthRequest } = await import("./password-sign-in-fence");
 const now = new Date();
 beforeEach(() => {
   vi.clearAllMocks();
@@ -116,10 +115,9 @@ it.each([true, false])(
     expect(db.user.updateMany).not.toHaveBeenCalled(); // shown links prove no mailbox
   },
 );
-it("transaction metadata remains request-aware after lock lapse and is not cached at factory startup", async () => {
+it("transaction metadata is enabled only during a reset request", async () => {
   const context = await instance().$context;
   expect(context.adapter.options?.adapterConfig.transaction).toBe(false);
-  const query = vi.spyOn(db, "$queryRaw");
   vi.useFakeTimers();
   try {
     await withPasswordWriteLock(
@@ -132,16 +130,15 @@ it("transaction metadata remains request-aware after lock lapse and is not cache
       async () => {
         expect(context.adapter.options?.adapterConfig.transaction).toBeTypeOf("function");
         await vi.advanceTimersByTimeAsync(26_000);
-        expect(passwordWriteLockHeld()).toBe(false);
+        expect(passwordWriteLockHeld()).toBe(true);
         expect(context.adapter.options?.adapterConfig.transaction).toBeTypeOf("function");
-        return new Response(randomUUID());
+        return new Response();
       },
       { getSession: async () => null },
     );
     expect(context.adapter.options?.adapterConfig.transaction).toBe(false);
   } finally {
     vi.useRealTimers();
-    query.mockRestore();
   }
 });
 it.each(["update", "updateMany"] as const)(
@@ -169,7 +166,6 @@ it.each(["update", "updateMany"] as const)(
     expect(
       tx.$executeRaw.mock.calls.map(([sql, key]) => [(sql as TemplateStringsArray).join("?"), key]),
     ).toEqual([
-      ["SELECT pg_advisory_xact_lock(hashtext(?))", "password-write:u"],
       ["SELECT pg_advisory_xact_lock(1936028274, hashtext(?))", "u"],
       ["SELECT pg_advisory_xact_lock(hashtext(?))", "set-password-link:u"],
     ]);

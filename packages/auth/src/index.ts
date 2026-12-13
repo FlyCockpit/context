@@ -16,21 +16,8 @@ import {
 } from "@cockpit-context/mailer";
 import { BASE_ERROR_CODES, type BetterAuthOptions, betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware, getSession } from "better-auth/api";
-import { deleteSessionCookie } from "better-auth/cookies";
 import { admin, genericOAuth, twoFactor } from "better-auth/plugins";
-import {
-  afterAccountCreate,
-  afterUserUpdate,
-  noteVerificationWrite,
-} from "./account-activation.js";
 import { adminPluginAccess } from "./admin-access.js";
-import {
-  enforceOauthRefreshRevokeFence,
-  type OauthRevokePrisma,
-  pruneArchiveUndoAfterOauthRevoke,
-  snapshotOauthRevokeCandidates,
-  snapshotOauthTokenRequest,
-} from "./archive-undo-snapshot.js";
 import { classifyAuthEmailError, createAuthEmailDispatcher } from "./auth-email-delivery.js";
 import { announceIfUserBanned, announceUserSessionsRevoked } from "./ban.js";
 import { bannedSessionGuard } from "./banned-session-guard.js";
@@ -44,7 +31,6 @@ import {
 } from "./credential-revocation.js";
 import { createCredentialSetupAdapter } from "./credential-setup-adapter.js";
 import { resolveMcpPlugins } from "./mcp-plugins.js";
-import { withUserCredentialTransaction } from "./oauth-revocation.js";
 import { createPasswordPepper } from "./password-pepper.js";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "./password-policy.js";
 import {
@@ -58,11 +44,7 @@ import {
   recordSignUpCredential,
   recordTwoFactorChallenge,
 } from "./password-sign-in-fence.js";
-import {
-  confirmPasswordWriteLocked,
-  guardPasswordAccountCreate,
-  guardPasswordAccountUpdate,
-} from "./password-write-lock.js";
+import { guardPasswordAccountCreate, guardPasswordAccountUpdate } from "./password-write-lock.js";
 import {
   hasAnyUser,
   invalidateSignupAvailabilityCache,
@@ -83,7 +65,7 @@ import {
   TWO_FACTOR_TOTP_URI_PATHS,
 } from "./two-factor-totp-uri.js";
 import { createUserCreateBeforeHook } from "./user-create-hook.js";
-import { cleanupBeforeUserDeletion } from "./user-deletion-hooks.js";
+import { cleanupBeforeUserDeletion } from "./user-creation-policy.js";
 import { withVerificationCallback } from "./verification-callback.js";
 
 const ssoEnabled = SSO_ENABLED;
@@ -356,50 +338,7 @@ export const auth = betterAuth({
     // Sign-up answers byte-identically for a free and a registered address,
     // so it is no account-existence oracle (./signup-response.ts).
     before: createAuthMiddleware(async (ctx) => {
-      // Run before plugin hooks can resolve a signed cache copy. Anonymous
-      // credential/token exchanges must still work with an old browser cookie.
-      // Mixed endpoints (e.g. 2FA verification) are checked when they carry a
-      // session token; without one, their anonymous challenge flow continues.
-      const anonymous =
-        ctx.path.startsWith("/sign-in/") ||
-        ctx.path.startsWith("/sign-up/") ||
-        ctx.path.startsWith("/callback/") ||
-        ctx.path.startsWith("/oauth2/callback/") ||
-        [
-          "/sign-out",
-          "/reset-password",
-          "/request-password-reset",
-          "/send-verification-email",
-          "/oauth2/token",
-          "/oauth2/register",
-          "/oauth2/introspect",
-          "/oauth2/revoke",
-        ].includes(ctx.path);
-      if (ctx.request && !["GET", "HEAD", "OPTIONS"].includes(ctx.method ?? "GET") && !anonymous) {
-        const token = await ctx.getSignedCookie(
-          ctx.context.authCookies.sessionToken.name,
-          ctx.context.secret,
-        );
-        if (token) {
-          // No secondaryStorage is configured: findSession reads the DB row.
-          // A failed lookup throws before any write or cookie renewal.
-          const live = await ctx.context.internalAdapter.findSession(token);
-          if (!live || live.session.expiresAt <= new Date()) {
-            ctx.context.session = null;
-            deleteSessionCookie(ctx);
-            // Before-hook errors bypass dispatch's normal header merge in 1.7.29.
-            throw new APIError(
-              "UNAUTHORIZED",
-              { message: "Unauthorized", code: "UNAUTHORIZED" },
-              ctx.responseHeaders,
-            );
-          }
-          ctx.context.session = live;
-        }
-      }
-
-      // Compare before ban/policy plugin hooks or any recovery side effects.
-      // Reuse the authoritative live session above when it was resolved.
+      // Compare the current database session before policy hooks or recovery side effects.
       const expected = ["/get-session", "/sign-out"].includes(ctx.path)
         ? null
         : ctx.headers?.get("X-Expected-User");
@@ -464,23 +403,9 @@ export const auth = betterAuth({
         });
       }
 
-      if (ctx.path === "/oauth2/revoke") {
-        await snapshotOauthRevokeCandidates({
-          prisma: prisma as unknown as OauthRevokePrisma,
-          ctx,
-        });
-      }
-
       if (ctx.path === TWO_FACTOR_ENABLE_PATH && ctx.body && typeof ctx.body === "object") {
         // Never allow callers to override the deployment's configured TOTP issuer.
         (ctx.body as Record<string, unknown>).issuer = twoFactorIssuer;
-      }
-
-      if (ctx.path === "/oauth2/token") {
-        await snapshotOauthTokenRequest({
-          prisma: prisma as unknown as OauthRevokePrisma,
-          ctx,
-        });
       }
     }),
     after: createAuthMiddleware(async (ctx) => {
@@ -508,26 +433,10 @@ export const auth = betterAuth({
         return neutralizeSignUpResponse(ctx, { emailVerificationRequired: emailConfigured });
       }
 
-      if (ctx.path === "/oauth2/revoke") {
-        await pruneArchiveUndoAfterOauthRevoke({
-          prisma: prisma as unknown as OauthRevokePrisma,
-          lockAndRun: withUserCredentialTransaction,
-          ctx,
-        });
-      }
-
       if (TWO_FACTOR_TOTP_URI_PATHS.has(ctx.path)) {
         return rewriteTwoFactorTotpResponse(ctx, {
           displayName: twoFactorIssuer,
           publicOrigin: twoFactorPublicOrigin,
-        });
-      }
-
-      if (ctx.path === "/oauth2/token") {
-        await enforceOauthRefreshRevokeFence({
-          prisma: prisma as unknown as OauthRevokePrisma,
-          lockAndRun: withUserCredentialTransaction,
-          ctx,
         });
       }
     }),
@@ -619,14 +528,9 @@ export const auth = betterAuth({
           guardPasswordAccountCreate(account, context);
           recordSignUpCredential(account, context);
         },
-        after: async (account) => {
-          await confirmPasswordWriteLocked({ hash: passwordPepper.hash });
-          await afterAccountCreate(account);
-        },
       },
       update: {
         before: async (data) => guardPasswordAccountUpdate(data),
-        after: async () => confirmPasswordWriteLocked({ hash: passwordPepper.hash }),
       },
     },
     session: {
@@ -648,9 +552,7 @@ export const auth = betterAuth({
         },
       },
       update: {
-        before: async (data, context) => noteVerificationWrite(data, context),
-        after: async (user, context) => {
-          await afterUserUpdate(user, context);
+        after: async (user) => {
           invalidateSignupAvailabilityCache();
           // The admin plugin's `/admin/ban-user` and `/admin/update-user`
           // ban through here. Better-Auth runs this hook after the write

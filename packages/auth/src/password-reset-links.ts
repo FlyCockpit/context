@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import prisma, { type Prisma } from "@cockpit-context/db";
-import { withLockSlot } from "./lock-slots.js";
 
 /**
  * Password-reset links: forgot-password mails and admin-invite set-password
@@ -30,6 +29,29 @@ import { withLockSlot } from "./lock-slots.js";
 
 /** Better-Auth's verification identifier prefix for password-reset tokens. */
 export const RESET_PASSWORD_IDENTIFIER_PREFIX = "reset-password:";
+
+/** Minimal Better Auth mint contract, also implemented by a bound setup client. */
+interface VerificationValueWriter {
+  createVerificationValue(data: {
+    identifier: string;
+    value: string;
+    expiresAt: Date;
+  }): Promise<unknown>;
+}
+
+export async function createSetPasswordToken(
+  adapter: VerificationValueWriter,
+  userId: string,
+  expiresAt: Date,
+): Promise<string> {
+  const token = randomBytes(24).toString("base64url");
+  await adapter.createVerificationValue({
+    identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}${token}`,
+    value: userId,
+    expiresAt,
+  });
+  return token;
+}
 
 /** Better-Auth's endpoint that spends a reset token (`POST /api/auth/reset-password`). */
 export const RESET_PASSWORD_PATH = "/reset-password";
@@ -117,12 +139,10 @@ export function withCredentialSetupLock<T>(
   userId: string,
   run: (tx: Prisma.TransactionClient) => Promise<T>,
 ): Promise<T> {
-  return withLockSlot(() =>
-    prisma.$transaction(async (tx) => {
-      await lockCredentialSetup(tx, userId);
-      return run(tx);
-    }),
-  );
+  return prisma.$transaction(async (tx) => {
+    await lockCredentialSetup(tx, userId);
+    return run(tx);
+  });
 }
 
 /** Every reset link of the user, spent or not. Run under {@link lockCredentialSetup}. */
@@ -151,29 +171,27 @@ export async function recordResetLinkMailed(input: {
   now?: Date;
 }): Promise<boolean> {
   const now = input.now ?? new Date();
-  return withLockSlot(() =>
-    prisma.$transaction(async (tx) => {
-      await lockCredentialSetup(tx, input.userId);
-      const link = await tx.verification.findFirst({
-        where: {
-          identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}${input.token}`,
-          value: input.userId,
-          expiresAt: { gt: now },
-        },
-        select: { expiresAt: true },
-      });
-      if (!link) return false;
-      await tx.verification.create({
-        data: {
-          identifier: mailedIdentifier(input.token),
-          value: JSON.stringify({ userId: input.userId, email: input.email.toLowerCase() }),
-          expiresAt: link.expiresAt,
-        },
-        select: { id: true },
-      });
-      return true;
-    }),
-  );
+  return prisma.$transaction(async (tx) => {
+    await lockCredentialSetup(tx, input.userId);
+    const link = await tx.verification.findFirst({
+      where: {
+        identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}${input.token}`,
+        value: input.userId,
+        expiresAt: { gt: now },
+      },
+      select: { expiresAt: true },
+    });
+    if (!link) return false;
+    await tx.verification.create({
+      data: {
+        identifier: mailedIdentifier(input.token),
+        value: JSON.stringify({ userId: input.userId, email: input.email.toLowerCase() }),
+        expiresAt: link.expiresAt,
+      },
+      select: { id: true },
+    });
+    return true;
+  });
 }
 
 /**
@@ -198,35 +216,33 @@ export async function isResetLinkRedeemable(
 ): Promise<boolean> {
   if (!emailConfigured) return true;
   const identifier = `${RESET_PASSWORD_IDENTIFIER_PREFIX}${token}`;
-  return withLockSlot(() =>
-    prisma.$transaction(async (tx) => {
-      const link = await tx.verification.findFirst({
-        where: { identifier, expiresAt: { gt: now } },
+  return prisma.$transaction(async (tx) => {
+    const link = await tx.verification.findFirst({
+      where: { identifier, expiresAt: { gt: now } },
+      select: { value: true },
+    });
+    if (!link) return true;
+    const userId = link.value;
+    const mailedFor = async () => {
+      const mailed = await tx.verification.findFirst({
+        where: { identifier: mailedIdentifier(token), expiresAt: { gt: now } },
         select: { value: true },
       });
-      if (!link) return true;
-      const userId = link.value;
-      const mailedFor = async () => {
-        const mailed = await tx.verification.findFirst({
-          where: { identifier: mailedIdentifier(token), expiresAt: { gt: now } },
-          select: { value: true },
-        });
-        return mailed !== null && parseMailed(mailed.value)?.userId === userId;
-      };
-      if (await mailedFor()) return true;
-      await lockCredentialSetup(tx, userId);
-      // Again under the lock: a record whose writer held the lock while we
-      // waited has committed now, and must not be refused as "shown".
-      if (await mailedFor()) return true;
-      const state = await tx.user.findUnique({
-        where: { id: userId },
-        select: inviteStateSelect(now),
-      });
-      if (state && isInvitePending(state)) return true;
-      await tx.verification.deleteMany({ where: { identifier, value: userId } });
-      return false;
-    }),
-  );
+      return mailed !== null && parseMailed(mailed.value)?.userId === userId;
+    };
+    if (await mailedFor()) return true;
+    await lockCredentialSetup(tx, userId);
+    // Again under the lock: a record whose writer held the lock while we
+    // waited has committed now, and must not be refused as "shown".
+    if (await mailedFor()) return true;
+    const state = await tx.user.findUnique({
+      where: { id: userId },
+      select: inviteStateSelect(now),
+    });
+    if (state && isInvitePending(state)) return true;
+    await tx.verification.deleteMany({ where: { identifier, value: userId } });
+    return false;
+  });
 }
 
 function parseMailed(value: string): { userId: string; email: string } | null {

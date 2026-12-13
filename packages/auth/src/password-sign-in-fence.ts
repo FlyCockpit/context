@@ -2,7 +2,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import prisma from "@cockpit-context/db";
 import * as z from "zod";
-import { assertPasswordWriteLocked, passwordWriteLockHeld } from "./password-write-lock.js";
+import {
+  assertPasswordWriteLocked,
+  PASSWORD_WRITE_PATHS,
+  passwordWriteLockHeld,
+  withPasswordWriteLock,
+} from "./password-write-lock.js";
 import { readBodyFields } from "./request-body-field.js";
 
 /**
@@ -343,7 +348,7 @@ export async function fencePasswordSessionBefore(
  * Session-create AFTER hook: the same proof re-checked now that the row is
  * committed. A sign-in session is recorded for the wrapper's final re-check.
  * Otherwise, if the proof no longer holds (the parent session was deleted, the
- * password-write lock lapsed, the challenge's credential changed), the session
+ * the challenge's credential changed), the session
  * is deleted and the request fails, so no cookie is set. A code step's
  * challenge fence rows are spent either way.
  */
@@ -394,4 +399,37 @@ export async function recordTwoFactorChallenge(verification: {
     select: { id: true },
   });
   fence.verificationIdentifiers.push(verification.identifier, identifier);
+}
+
+const AUTH_BASE_PATH = "/api/auth";
+
+type PasswordAuth = {
+  handler: (request: Request) => Promise<Response>;
+  api: {
+    getSession: (input: { headers: Headers }) => Promise<{
+      user: { id: string };
+      session: { id: string };
+    } | null>;
+  };
+};
+
+/**
+ * The HTTP password-security boundary shared by the server and operational
+ * harness. The caller supplies the canonical Better Auth instance; its raw
+ * handler runs exactly once, inside the appropriate fence or write lock.
+ * Server middleware still owns header sanitization, rate limits and admin gates.
+ */
+export function handlePasswordAuthRequest(auth: PasswordAuth, request: Request): Promise<Response> {
+  const path = new URL(request.url).pathname;
+  const run = () => auth.handler(request);
+  if (request.method === "POST" && path === `${AUTH_BASE_PATH}${PASSWORD_SIGN_IN_PATH}`) {
+    return withPasswordSignInFence(request, run);
+  }
+  const authPath = path.startsWith(`${AUTH_BASE_PATH}/`) ? path.slice(AUTH_BASE_PATH.length) : "";
+  if (request.method === "POST" && PASSWORD_WRITE_PATHS.has(authPath)) {
+    return withPasswordWriteLock(authPath, request, run, {
+      getSession: (headers) => auth.api.getSession({ headers }),
+    });
+  }
+  return run();
 }

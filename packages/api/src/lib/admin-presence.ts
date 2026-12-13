@@ -38,6 +38,7 @@ const ADMIN_REMOVAL_SELECT = {
   emailVerified: true,
   banned: true,
   banExpires: true,
+  updatedAt: true,
 } satisfies Prisma.UserSelect;
 
 type AdminRemovalTarget = Prisma.UserGetPayload<{ select: typeof ADMIN_REMOVAL_SELECT }>;

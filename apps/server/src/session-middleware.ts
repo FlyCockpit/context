@@ -18,8 +18,7 @@ import type { Context, Next } from "hono";
 // owner inside `getSession`, while no oRPC procedure here checks a
 // credential's scope.
 // Stripping the header keeps that from silently turning these cookie surfaces
-// into token surfaces. A future bearer surface must resolve and
-// label its own credential rather than relax this.
+// into token surfaces.
 export async function sessionMiddleware(c: Context, next: Next) {
   let session: Session | null = null;
   c.set("sessionLookupFailed", false);
@@ -27,12 +26,11 @@ export async function sessionMiddleware(c: Context, next: Next) {
     const cookieOnly = new Headers(c.req.raw.headers);
     cookieOnly.delete("authorization");
     session = (await auth.api.getSession({ headers: cookieOnly })) as Session | null;
-    c.set("sessionCookieOwner", session?.user.id ?? null);
   } catch (err) {
     c.set("sessionLookupFailed", true);
     console.warn("[session-middleware] getSession failed, treating as anonymous:", err);
     session = null;
   }
-  c.set("session", session ?? null);
+  c.set("session", session);
   await next();
 }

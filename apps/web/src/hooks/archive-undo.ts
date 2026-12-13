@@ -6,14 +6,7 @@ import { toast } from "@cockpit-context/ui/components/sileo";
  */
 export const ARCHIVE_UNDO_TOAST_MS = 8_000;
 
-/**
- * Archiving a user acts at once (no confirm dialog), so the success toast
- * carries an Undo that restores the user. Undo calls the same
- * Notice that toast Undo passes the response's `undoToken` to `users.unarchive`
- * so both the ban and the newly-revoked MCP/OAuth connections are restored,
- * whereas the row's "Restore user" action calls `users.unarchive` without a
- * token (lifting only the ban).
- */
+/** Undo lifts the ban for that archive revision. */
 export function announceArchivedWithUndo({
   message,
   undoLabel,

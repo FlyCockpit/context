@@ -8,11 +8,9 @@ import { createAuthClient } from "better-auth/react";
 import i18n from "@/i18n";
 import {
   announceSessionChange,
-  confirmAuthoritativeSessionCheck,
   confirmOutsideAppIdentity,
   guardIdentityResponse,
   identityVerificationGeneration,
-  needsAuthoritativeSessionCheck,
   withExpectedIdentity,
 } from "@/lib/document-identity";
 
@@ -24,8 +22,6 @@ import {
   trackNativeSessionCheck,
   waitForSessionCooldown,
 } from "@/lib/session-retry";
-
-const authoritativeRequests = new WeakMap<object, number>();
 
 export const authClient = createAuthClient({
   baseURL: env.VITE_SERVER_URL,
@@ -53,12 +49,6 @@ export const authClient = createAuthClient({
         const signal = context.signal;
         if (signal) trackSessionAtomRefresh(signal);
         await waitForSessionCooldown(signal);
-        if (needsAuthoritativeSessionCheck()) {
-          const url = new URL(context.url);
-          url.searchParams.set("disableCookieCache", "true");
-          context.url = url;
-          authoritativeRequests.set(context, identityVerificationGeneration());
-        }
       }
       if (!/\/(get-session|sign-out)\/?$/.test(path)) {
         context.headers = withExpectedIdentity(context.headers);
@@ -72,15 +62,8 @@ export const authClient = createAuthClient({
       if (path.endsWith("/sign-out")) return;
       if (path.endsWith("/get-session")) {
         recordSessionRetryAfter(response);
-        const since = authoritativeRequests.get(request);
-        if (response.status === 401 && since !== undefined) confirmAuthoritativeSessionCheck(since);
       }
       await guardIdentityResponse(response);
-    },
-    // Only a parsed successful authoritative answer clears the targeted bypass.
-    onSuccess({ request }) {
-      const since = authoritativeRequests.get(request);
-      if (since !== undefined) confirmAuthoritativeSessionCheck(since);
     },
   },
   sessionOptions: {

@@ -14,13 +14,8 @@ const { createMockContext } = await vi.importActual<{
 }>("../../test-utils/src/index");
 const tx = vi.mocked(createMockContext().db, { deep: true });
 const db = vi.mocked(prisma, { deep: true });
-const {
-  archiveUndoIdentifier,
-  lockUserCredentials,
-  revokeUserCredentialsInTransaction,
-  withUserCredentialTransaction,
-} = await import("./oauth-revocation");
-const { withTransactionSlot } = await import("./lock-slots");
+const { lockUserCredentials, revokeUserCredentialsInTransaction, withUserCredentialTransaction } =
+  await import("./oauth-revocation");
 beforeEach(() => {
   vi.clearAllMocks();
   tx.$executeRaw.mockResolvedValue(1);
@@ -58,41 +53,30 @@ it("locks and revokes on the supplied client, retaining grant tombstones and OAu
   const order = writes.map((write) => write.mock.invocationCallOrder[0]!);
   expect(order).toEqual([...order].sort((a, b) => a - b));
   expect(tx.session.deleteMany).toHaveBeenCalledExactlyOnceWith({ where: { userId: "u" } });
-  expect(tx.verification.deleteMany).toHaveBeenCalledWith({
-    where: { identifier: archiveUndoIdentifier("u") },
-  });
   expect((tx.$executeRaw.mock.calls[1]![0] as TemplateStringsArray).join("?")).toContain(
     "WITH challenges",
   );
+  const [revisionSql, revisionUser] = tx.$executeRaw.mock.calls[2]!;
+  expect((revisionSql as TemplateStringsArray).join("?")).toContain(
+    'WHERE "id" = ? AND "banned" IS TRUE',
+  );
+  expect((revisionSql as TemplateStringsArray).join("?")).toContain("INTERVAL '1 millisecond'");
+  expect(revisionUser).toBe("u");
   expect(db.$transaction).not.toHaveBeenCalled();
   expect(db.$executeRaw).not.toHaveBeenCalled();
   expect(db.mcpAgentToken.updateMany).not.toHaveBeenCalled();
   expect(db.mcpGrant.updateMany).not.toHaveBeenCalled();
   expect(db.session.deleteMany).not.toHaveBeenCalled();
 });
-it("consumes its prepaid ticket before the owning credential transaction starts", async () => {
+it("acquires the credential lock before running work in a read-committed transaction", async () => {
   db.$transaction.mockImplementation(
     async (run: (client: Prisma.TransactionClient) => Promise<unknown>) => run(tx),
   );
   await withUserCredentialTransaction("u", async (client) => {
     expect(client).toBe(tx);
-    // This scope has no spare. A second transaction cannot borrow its ticket.
-    await expect(withTransactionSlot(async () => "unaccounted connection")).rejects.toBeInstanceOf(
-      RangeError,
-    );
+    expect(tx.$executeRaw.mock.calls[0]?.[1]).toBe("u");
   });
-  expect(db.$transaction).toHaveBeenCalledOnce();
-});
-
-it("rejects an oversized nested reservation before checkout instead of waiting on its own slot", async () => {
-  const { withLockSlot } = await import("./lock-slots");
-  await withLockSlot(
-    async () => {
-      await expect(
-        withLockSlot(async () => "too large", { nested: 1, deadline: performance.now() + 30 }),
-      ).rejects.toBeInstanceOf(RangeError);
-    },
-    { nested: 1 },
-  );
-  expect(db.$transaction).not.toHaveBeenCalled();
+  expect(db.$transaction).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
+    isolationLevel: "ReadCommitted",
+  });
 });

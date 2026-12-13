@@ -1,13 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { auth } from "@cockpit-context/auth";
 import { announceUserBanned, isUserBanned, onUserBanned } from "@cockpit-context/auth/ban";
-import { createSetPasswordToken } from "@cockpit-context/auth/invite-verification";
 import {
   lockUserCredentials,
   oauthRevocationWrites,
   withUserCredentialTransaction,
 } from "@cockpit-context/auth/oauth-revocation";
 import {
+  createSetPasswordToken,
   recordResetLinkMailed,
   withCredentialSetupLock,
 } from "@cockpit-context/auth/password-reset-links";
@@ -35,12 +35,6 @@ import { z } from "zod";
 import { adminOr404Procedure } from "../index";
 import { recordAdminAudit } from "../lib/admin-audit";
 import { withAdminRemovalGuard } from "../lib/admin-presence";
-import {
-  captureArchiveUndoCredentials,
-  clearArchiveUndoRecords,
-  restoreArchiveUndoCredentials,
-  writeArchiveUndoRecord,
-} from "../lib/archive-undo-credentials";
 import { reasonError, withDomainErrors } from "../lib/domain-errors";
 import { cursorPage, cursorPageInput, pageTake, withCursor } from "../lib/pagination";
 import { createProcedureBudget } from "../lib/procedure-budget";
@@ -455,19 +449,13 @@ export const usersRouter = {
           message: "You cannot archive your own account.",
         });
       }
-      // Revoke the app's MCP tokens and OAuth grants with the archive, under
-      // the same last-active-admin + user-credential lock transaction. Capturing
-      // the exact newly-revoked connections lets the immediate toast Undo
-      // restore them without resurrecting previously-revoked or reset-wiped credentials.
       const now = new Date();
-      const undoToken = await withAdminRemovalGuard(input.userId, async (tx, target) => {
+      const archiveRevision = await withAdminRemovalGuard(input.userId, async (tx, target) => {
         await lockUserCredentials(tx, input.userId);
-        const captured = isUserBanned(target)
-          ? null
-          : await captureArchiveUndoCredentials(tx, input.userId, now);
+        const updatedAt = new Date(Math.max(now.getTime(), target.updatedAt.getTime() + 1));
         await tx.user.update({
           where: { id: input.userId },
-          data: { banned: true, banReason: input.reason ?? null, banExpires: null },
+          data: { banned: true, banReason: input.reason ?? null, banExpires: null, updatedAt },
         });
         await tx.session.deleteMany({
           where: { OR: [{ userId: input.userId }, { impersonatedBy: input.userId }] },
@@ -477,62 +465,39 @@ export const usersRouter = {
           data: { revokedAt: now },
         });
         for (const write of oauthRevocationWrites({ userId: input.userId }, now, tx)) await write;
-        if (!captured) {
-          await clearArchiveUndoRecords(tx, input.userId);
-          return undefined;
-        }
-        return writeArchiveUndoRecord(tx, input.userId, captured, now);
+        return isUserBanned(target) ? null : updatedAt.toISOString();
       });
       // After the commit: closes their open live streams (watch/activity),
       // which were admitted once and are not re-checked (lib/live-streams.ts).
       announceUserBanned(input.userId);
       await stopUserRuns(input.userId);
-      return { success: true, undoToken };
+      return { success: true, archiveRevision };
     }),
 
   unarchive: adminOr404Procedure
-    .input(
-      z.object({
-        userId: z.string().min(1),
-        undoToken: z.string().min(1).optional(),
-      }),
-    )
+    .input(userIdInput.extend({ archiveRevision: z.iso.datetime().optional() }).strict())
     .handler(async ({ input }) => {
-      const now = new Date();
-      const restoredConnections = await withUserCredentialTransaction(input.userId, async (tx) => {
-        const target = await tx.user.findUnique({
-          where: { id: input.userId },
-          select: { id: true },
-        });
-        if (!target) throw new ORPCError("NOT_FOUND", { message: "User not found" });
-
-        // Without the matching one-time `undoToken` from the archive response
-        // (i.e. row "Restore user"), lift the ban only and clear any pending undo
-        // record so revoked MCP tokens and OAuth connections stay revoked.
-        // With `undoToken`, fail closed if the undo record expired or was
-        // superseded (password reset, deletion, prior restore) so Undo cannot
-        // unban an account undergoing deletion or recovery.
-        let restored = false;
-        if (input.undoToken) {
-          restored = await restoreArchiveUndoCredentials(tx, input.userId, input.undoToken, now);
-          if (!restored) {
-            throw reasonError(
-              "CONFLICT",
-              "USER_CHANGE_CONFLICT",
-              "Archive undo expired or was superseded. Refresh the user list before restoring.",
-            );
-          }
-        } else {
-          await clearArchiveUndoRecords(tx, input.userId);
-        }
-
-        await tx.user.update({
-          where: { id: input.userId },
+      await withUserCredentialTransaction(input.userId, async (tx) => {
+        const { count } = await tx.user.updateMany({
+          where: {
+            id: input.userId,
+            ...(input.archiveRevision
+              ? { banned: true, updatedAt: new Date(input.archiveRevision) }
+              : {}),
+          },
           data: { banned: false, banReason: null, banExpires: null },
         });
-        return restored;
+        if (count > 0) return;
+        if (input.archiveRevision) {
+          throw reasonError(
+            "CONFLICT",
+            "USER_CHANGE_CONFLICT",
+            "This archive was superseded. Refresh the user list before restoring.",
+          );
+        }
+        throw new ORPCError("NOT_FOUND", { message: "User not found" });
       });
-      return { success: true, restoredConnections };
+      return { success: true };
     }),
 
   /**
