@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "release": "20261217203740_release_1_2_0",
+  "tag": "v1.1.1",
+  "replaces": [
+    {
+      "name": "20261213175749_add_mcp_scopes",
+      "checksum": "f95c968e1ccb12b217e535956a25553418ad800147f70538d02a7b9be31b3213",
+      "contractChecksum": null
+    }
+  ]
+}

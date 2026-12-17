@@ -2,17 +2,21 @@
 
 All notable changes are documented here using [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) conventions and [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-17
 
 ### Added
 
 - Scoped MCP API tokens and OAuth grants. Worker agents can use read-only credentials, and administrators can explicitly authorize catalog management and operations tools on `/mcp`. Existing credentials retain their read and proposal permissions.
+- Opt-in ephemeral dependency queries (`COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED`) supporting deterministic multi-ecosystem resolution, explicit public `git_url` lookups, and read-only TTL-pruned storage without adding unindexed packages to the catalog.
 
 ### Changed
 
 - Undoing an account archive lifts the ban. Revoked OAuth connections and MCP tokens stay revoked.
-
 - New MCP tokens, fallback password links, and authenticator setup secrets and recovery codes are hidden by default, with controls to reveal or copy them.
+
+### Security
+
+- Updated Node.js to 26.15.1 to address CVE-2026-143945 and refreshed workspace dependencies.
 
 ## [1.1.1] - 2026-12-08
 

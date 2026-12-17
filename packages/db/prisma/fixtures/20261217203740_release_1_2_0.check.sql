@@ -1,3 +1,4 @@
+-- from 20261213175749_add_mcp_scopes.check.sql
 -- Both rows were inserted before the scopes migration.
 SELECT 'legacy API token must keep read and propose only' AS failure
 WHERE NOT EXISTS (
