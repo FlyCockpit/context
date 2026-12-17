@@ -22,6 +22,13 @@ export {
   type ReadyCheckout,
 } from "./checkouts";
 export { maxStorageBytes } from "./config";
+export {
+  type AcquiredEphemeralSource,
+  type AcquireEphemeralSourceInput,
+  acquireEphemeralSource,
+  clearEphemeralCache,
+  sweepEphemeralDir,
+} from "./ephemeral-store";
 export { isRepoError, RepoError, type RepoErrorCode, type RepoErrorDetails } from "./errors";
 export { GIT_HARDENING_CONFIG, GitCommandError } from "./git-exec";
 export {

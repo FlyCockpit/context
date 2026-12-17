@@ -261,6 +261,25 @@ export const serverVars = {
     .min(1)
     .max(100_000)
     .default(1000),
+  // Opt-in ephemeral queries (packages/repos/src/ephemeral-store.ts): a
+  // `query_dependency` for a public package that is not in the caller's list
+  // (or an explicit public HTTPS `git_url`) is fetched into a read-only,
+  // TTL-cached directory outside repos/ and checkouts/ and investigated
+  // without helpers or LSP, under these tighter caps. The model defaults to
+  // the helper model (COCKPIT_CONTEXT_HELPER_MODEL, else COCKPIT_CONTEXT_MODEL)
+  // in application code. Cache TTL 0 prunes a source as soon as its run ends.
+  // 15 iterations and 120 s are hard ceilings (the run engine clamps to them
+  // too): these variables can only lower them.
+  COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED: strictBooleanFlag(false),
+  COCKPIT_CONTEXT_EPHEMERAL_MODEL: z.string().min(1).optional(),
+  COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS: z.coerce.number().int().min(1).max(15).default(15),
+  COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS: z.coerce.number().int().min(10).max(120).default(120),
+  COCKPIT_CONTEXT_EPHEMERAL_CACHE_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(3600)
+    .default(900),
   // Longest a `query_dependency` / `get_query_result` call waits for an answer
   // before returning `running` (also the cap on the caller's `wait_seconds`).
   COCKPIT_CONTEXT_MCP_WAIT_SECONDS: z.coerce.number().int().min(0).max(3600).default(900),

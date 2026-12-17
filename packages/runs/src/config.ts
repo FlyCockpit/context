@@ -53,6 +53,16 @@ export interface RunConfig {
   lspIdleMs: number;
   /** COCKPIT_CONTEXT_LSP_SANDBOX: `required` (Landlock, else no LSP tools) or `off`. */
   lspSandbox: "required" | "off";
+  /** COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED: unindexed public packages may be queried. Default off. */
+  ephemeralEnabled?: boolean;
+  /** COCKPIT_CONTEXT_EPHEMERAL_MODEL; omitted = the helper model. */
+  ephemeralModel?: string;
+  /** COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS (default 15). */
+  ephemeralMaxIterations?: number;
+  /** COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS in ms (default 120 s). */
+  ephemeralTimeoutMs?: number;
+  /** COCKPIT_CONTEXT_EPHEMERAL_CACHE_TTL_SECONDS in ms: how long a fetched source outlives its last run. */
+  ephemeralCacheTtlMs?: number;
 }
 
 export function loadRunConfig(): RunConfig {
@@ -74,5 +84,12 @@ export function loadRunConfig(): RunConfig {
     lspMaxServers: env.COCKPIT_CONTEXT_LSP_MAX_SERVERS,
     lspIdleMs: env.COCKPIT_CONTEXT_LSP_IDLE_SECONDS * 1_000,
     lspSandbox: env.COCKPIT_CONTEXT_LSP_SANDBOX,
+    ephemeralEnabled: env.COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED,
+    ...(env.COCKPIT_CONTEXT_EPHEMERAL_MODEL
+      ? { ephemeralModel: env.COCKPIT_CONTEXT_EPHEMERAL_MODEL }
+      : {}),
+    ephemeralMaxIterations: env.COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS,
+    ephemeralTimeoutMs: env.COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS * 1_000,
+    ephemeralCacheTtlMs: env.COCKPIT_CONTEXT_EPHEMERAL_CACHE_TTL_SECONDS * 1_000,
   };
 }

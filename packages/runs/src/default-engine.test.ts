@@ -46,6 +46,7 @@ vi.mock("@cockpit-context/explore", () => ({
   },
 }));
 vi.mock("@cockpit-context/repos", () => ({
+  acquireEphemeralSource: vi.fn(),
   ensureRepository: vi.fn(),
   materializeCheckout: vi.fn(),
   cachedResolveTarget: vi.fn(),

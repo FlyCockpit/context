@@ -23,6 +23,7 @@ import {
   toRelativeRootPath,
 } from "@cockpit-context/explore";
 import {
+  type acquireEphemeralSource,
   type ensureRepository,
   isRepoError,
   type materializeCheckout,
@@ -97,6 +98,12 @@ export interface RunEngineDeps {
   };
   /** The process-wide language-server pool (`COCKPIT_CONTEXT_LSP_*`); omitted = no LSP tools. */
   lsp?: LspManager;
+  /**
+   * Read-only temporary sources for unindexed queries
+   * (COCKPIT_CONTEXT_EPHEMERAL_*). Omitted, or `config.ephemeralEnabled`
+   * off: `startEphemeralConversation` refuses with PACKAGE_NOT_FOUND.
+   */
+  ephemeral?: { acquire: typeof acquireEphemeralSource };
   bus?: RunEventBus;
   /** Per-owner change hints for live lists (default: the process-wide `runActivity`). */
   activity?: RunActivityBus;
@@ -145,6 +152,21 @@ export interface StartConversationInput {
   ref?: string | null;
   origin: ConversationOrigin;
   /** The MCP connection that asked (MCP origin only). */
+  mcp?: { agentTokenId?: string | null; grantId?: string | null; label: string };
+  signal?: AbortSignal;
+}
+
+/**
+ * An MCP question about a public package that is not in the owner's list
+ * (`<ecosystem>:<name>`) or an explicit public HTTPS `gitUrl` (one of the two).
+ */
+interface StartEphemeralConversationInput {
+  ownerId: string;
+  identifier?: string;
+  gitUrl?: string;
+  text: string;
+  version?: string | null;
+  ref?: string | null;
   mcp?: { agentTokenId?: string | null; grantId?: string | null; label: string };
   signal?: AbortSignal;
 }
@@ -204,6 +226,15 @@ export interface RunEngine {
    */
   assertCanStart(ownerId: string): void;
   startConversation(input: StartConversationInput): Promise<StartedConversation>;
+  /**
+   * Fetch an unindexed public package into a read-only temporary directory
+   * (TTL-cached, outside repos/ and checkouts/), open an MCP conversation with
+   * no package or checkout, and start its first run: no helpers, no LSP,
+   * COCKPIT_CONTEXT_EPHEMERAL_* caps. The source is released when the run
+   * ends (or at once when the launch fails). A follow-up in it cannot
+   * re-create a checkout and ends `package-deleted`.
+   */
+  startEphemeralConversation(input: StartEphemeralConversationInput): Promise<StartedConversation>;
   /**
    * The web's start: open the conversation at once (unresolved) and register
    * its first run, which resolves the version in its `resolving` phase. The
@@ -470,6 +501,15 @@ const ACTIVITY_CHANGE: Partial<Record<RunEvent["type"], RunActivityEvent["change
  * overview must not take a slot from the user's own questions, nor wait on them.
  */
 const SUMMARY_SLOT = { perUser: false } as const;
+
+/**
+ * Hard ceilings for an ephemeral run, also the defaults for a config that
+ * leaves COCKPIT_CONTEXT_EPHEMERAL_* out: config may lower them, never raise them.
+ */
+const MAX_EPHEMERAL_ITERATIONS = 15;
+const MAX_EPHEMERAL_TIMEOUT_MS = 120_000;
+/** COCKPIT_CONTEXT_EPHEMERAL_CACHE_TTL_SECONDS default, for a config that leaves it out. */
+const DEFAULT_EPHEMERAL_CACHE_TTL_MS = 900_000;
 
 const TERMINAL: ReadonlySet<RunStatus> = new Set(["completed", "failed", "stopped", "interrupted"]);
 
@@ -1175,6 +1215,23 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
     created?: { pkg: PackageForRun };
     /** A retry: the ended run whose question this run asks again (`NewRun.replacesRunId`). */
     replacesRunId?: string;
+    /** An ephemeral query's source and caps: no checkout, lease, helpers or LSP. */
+    ephemeral?: EphemeralRun;
+  };
+
+  type EphemeralRun = {
+    root: string;
+    subdirectory: string | null;
+    /** Idempotent; called once the run ends, whatever happened. */
+    release: () => Promise<void>;
+    /**
+     * The preparation slot taken before the source was fetched; released once
+     * the run's repo map is built (or when the run ends). Idempotent.
+     */
+    releasePrep: () => void;
+    maxIterations: number;
+    timeoutMs: number;
+    model: string;
   };
 
   async function launchMainRun(input: MainRunInput): Promise<StartedRun> {
@@ -1185,7 +1242,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
     const { conversation } = input;
     // Before the run row exists: a failure here leaves no queued row that
     // nothing will ever execute (the conversation would read as busy).
-    if (!input.created) {
+    if (!input.created && !input.ephemeral) {
       await store.updateConversation(conversation.id, { lastActivityAt: now() });
     }
     const gate = await ownerGate(conversation.ownerId);
@@ -1211,7 +1268,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
       kind: "main",
       trigger: input.trigger,
       status: "queued",
-      model: models.model,
+      model: input.ephemeral?.model ?? models.model,
       focus: null,
       helperIndex: null,
       startedAt: null,
@@ -1374,77 +1431,102 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
       return finished || lastAssistantText || streaming || null;
     };
 
+    const { ephemeral } = input;
+    let root: string;
+    let commit: string;
+    let checkoutId: string | null = null;
+    let repoMap: RepoMap | false;
+    let overview: ReturnType<typeof overviewFor>;
     try {
-      // 1. The checkout (re-created when pruned), leased before it is touched.
-      setPhase(run, conversation.commitSha ? "preparing" : "resolving");
-      try {
-        releasePrep = await preparer.acquire(conversation.ownerId, signal);
-      } catch {
-        return await endAborted();
-      }
-      // 0. A web conversation's version, resolved here (not in the request
-      // that opened it), under the same preparation cap.
-      if (!conversation.commitSha) {
-        const resolved = await resolveConversationTarget(
-          run,
-          conversation,
-          input.created?.pkg ?? null,
-          signal,
-        );
-        if (signal.aborted) return await endAborted();
-        if (!resolved.ok) {
+      if (ephemeral) {
+        // Fetched before the conversation opened, under the preparation slot
+        // this run now holds: no checkout row, lease, overview or stored repo map.
+        releasePrep = ephemeral.releasePrep;
+        root = ephemeral.root;
+        commit = conversation.commitSha ?? "";
+        repoMap = await ephemeralRepoMap(ephemeral.root);
+        releasePrep();
+        releasePrep = undefined;
+        overview = undefined;
+      } else {
+        // 1. The checkout (re-created when pruned), leased before it is touched.
+        setPhase(run, conversation.commitSha ? "preparing" : "resolving");
+        try {
+          releasePrep = await preparer.acquire(conversation.ownerId, signal);
+        } catch {
+          return await endAborted();
+        }
+        // 0. A web conversation's version, resolved here (not in the request
+        // that opened it), under the same preparation cap.
+        if (!conversation.commitSha) {
+          const resolved = await resolveConversationTarget(
+            run,
+            conversation,
+            input.created?.pkg ?? null,
+            signal,
+          );
+          if (signal.aborted) return await endAborted();
+          if (!resolved.ok) {
+            return await finish("failed", {
+              stopReason: resolved.stopReason,
+              error: resolved.error,
+              failure: resolved.failure,
+            });
+          }
+          setPhase(run, "preparing");
+        }
+        let prepared: Awaited<ReturnType<typeof leaseCheckout>>;
+        try {
+          prepared = await leaseCheckout(
+            run.runId,
+            conversation.checkoutId,
+            () => recreateCheckoutRow(conversation, signal),
+            signal,
+            (checkoutId) => {
+              lease = keepLease(run.runId, checkoutId, () =>
+                run.abort.abort(new RunAbort("checkout-lost")),
+              );
+            },
+          );
+        } catch (error) {
+          if (signal.aborted) return await endAborted();
+          const known = error instanceof PrepareError ? error : null;
           return await finish("failed", {
-            stopReason: resolved.stopReason,
-            error: resolved.error,
-            failure: resolved.failure,
+            stopReason: known?.stopReason ?? "checkout-failed",
+            error: isRepoError(error) ? `${error.code}: ${error.message}` : errorText(error),
+            // e.g. a blobless checkout that must fetch with a key refused as weak.
+            failure: runFailureFrom(error),
           });
         }
-        setPhase(run, "preparing");
-      }
-      let prepared: Awaited<ReturnType<typeof leaseCheckout>>;
-      try {
-        prepared = await leaseCheckout(
-          run.runId,
-          conversation.checkoutId,
-          () => recreateCheckoutRow(conversation, signal),
-          signal,
-          (checkoutId) => {
-            lease = keepLease(run.runId, checkoutId, () =>
-              run.abort.abort(new RunAbort("checkout-lost")),
-            );
-          },
-        );
-      } catch (error) {
-        if (signal.aborted) return await endAborted();
-        const known = error instanceof PrepareError ? error : null;
-        return await finish("failed", {
-          stopReason: known?.stopReason ?? "checkout-failed",
-          error: isRepoError(error) ? `${error.code}: ${error.message}` : errorText(error),
-          // e.g. a blobless checkout that must fetch with a key refused as weak.
-          failure: runFailureFrom(error),
+        const { checkout, path } = prepared;
+        if (checkout.id !== conversation.checkoutId) {
+          await store.updateConversation(conversation.id, { checkoutId: checkout.id });
+        }
+        // The run row was created with the conversation's checkout at the time;
+        // only a re-created checkout needs writing.
+        if (checkout.id !== runCheckoutId) {
+          await store.updateRun(run.runId, { checkoutId: checkout.id });
+        }
+        await afterCheckoutReady(checkout, prepared.created, {
+          ownerId: conversation.ownerId,
+          packageId: conversation.packageId,
         });
+        repoMap = await repoMapFor(checkout, path);
+        pkg =
+          input.created?.pkg ??
+          (conversation.packageId
+            ? await store.loadPackage(conversation.ownerId, conversation.packageId)
+            : null);
+        releasePrep();
+        releasePrep = undefined;
+        root = path;
+        commit = checkout.sha;
+        checkoutId = checkout.id;
+        overview = overviewFor(
+          checkout,
+          await store.loadSummaryOverride(checkout.id, conversation.ownerId),
+        );
       }
-      const { checkout, path } = prepared;
-      if (checkout.id !== conversation.checkoutId) {
-        await store.updateConversation(conversation.id, { checkoutId: checkout.id });
-      }
-      // The run row was created with the conversation's checkout at the time;
-      // only a re-created checkout needs writing.
-      if (checkout.id !== runCheckoutId) {
-        await store.updateRun(run.runId, { checkoutId: checkout.id });
-      }
-      await afterCheckoutReady(checkout, prepared.created, {
-        ownerId: conversation.ownerId,
-        packageId: conversation.packageId,
-      });
-      const repoMap = await repoMapFor(checkout, path);
-      pkg =
-        input.created?.pkg ??
-        (conversation.packageId
-          ? await store.loadPackage(conversation.ownerId, conversation.packageId)
-          : null);
-      releasePrep();
-      releasePrep = undefined;
 
       // 2. A concurrency slot. The lease is renewed while the run waits, and
       // once more now for the run itself.
@@ -1454,7 +1536,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
       } catch {
         return await endAborted();
       }
-      if (!(await lease?.renewNow())) {
+      if (!ephemeral && !(await lease?.renewNow())) {
         return await finish("failed", {
           stopReason: "checkout-failed",
           error: "The checkout was removed while the run was queued.",
@@ -1472,9 +1554,10 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
         startedAt: startedAt.toISOString(),
       });
 
+      const subdirectory = ephemeral ? ephemeral.subdirectory : pkg?.subdirectory;
       const packageInfo: ExplorePackageInfo = {
         identifier: conversation.packageIdentifier,
-        commit: checkout.sha,
+        commit,
         ...(conversation.requestedVersion || conversation.requestedRef || conversation.resolvedFrom
           ? {
               versionOrRef:
@@ -1484,30 +1567,30 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
                 undefined,
             }
           : {}),
-        ...(pkg?.subdirectory ? { subdirectory: pkg.subdirectory } : {}),
+        ...(subdirectory ? { subdirectory } : {}),
       };
-      const overview = overviewFor(
-        checkout,
-        await store.loadSummaryOverride(checkout.id, conversation.ownerId),
-      );
+      const runModels = ephemeral
+        ? { ...models, model: ephemeral.model, helperModel: ephemeral.model }
+        : models;
 
       let result: ExploreAgentResult;
       try {
         result = await deps.explore.run({
-          root: path,
+          root,
           question: input.text,
           history: input.history,
           package: packageInfo,
           ...(pkg?.notes?.trim() ? { userNotes: pkg.notes } : {}),
           ...overview,
           repoMap,
-          ...exploreModelOptions(models),
-          maxIterations: budgets.maxIterations,
-          timeoutMs: budgets.timeoutMs,
+          ...exploreModelOptions(runModels),
+          maxIterations: ephemeral ? ephemeral.maxIterations : budgets.maxIterations,
+          timeoutMs: ephemeral ? ephemeral.timeoutMs : budgets.timeoutMs,
           maxParallelHelpers: config.maxParallelHelpers,
           maxHelpers: config.maxHelpers,
+          ...(ephemeral ? { allowDelegation: false, forceFinalAnswer: false } : {}),
           abortSignal: signal,
-          lsp: lspFor(checkout.id),
+          lsp: checkoutId ? lspFor(checkoutId) : undefined,
           ripgrep: "auto",
           resultStore,
           cacheKey: `run:${run.runId}`,
@@ -1550,10 +1633,12 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
             setPhase(run, "finishing");
           },
           onHelperStart: async (helper) => {
+            // Never for an ephemeral run (`allowDelegation: false`).
+            if (!checkoutId) return undefined;
             const helperRun = await startHelper(
               run,
               conversation,
-              { checkoutId: checkout.id, trigger: input.trigger, helperModel: models.helperModel },
+              { checkoutId, trigger: input.trigger, helperModel: models.helperModel },
               helper,
             );
             helperStreams.push(helperRun.stream);
@@ -1619,6 +1704,17 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
       releasePrep?.();
       await lease?.stop();
       releaseSlot?.();
+      await ephemeral?.release();
+    }
+  }
+
+  /** An ephemeral source's repo map, built per run (nowhere to store it); `false` on failure. */
+  async function ephemeralRepoMap(root: string): Promise<RepoMap | false> {
+    try {
+      return await deps.explore.repoMap(root);
+    } catch (error) {
+      console.warn("[runs] could not build the repo map of an ephemeral source", error);
+      return false;
     }
   }
 
@@ -2243,6 +2339,103 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
         };
       } finally {
         releaseQueueRoom();
+      }
+    },
+
+    async startEphemeralConversation(input) {
+      requireRunning();
+      const models = requireModel();
+      if (!config.ephemeralEnabled || !deps.ephemeral) {
+        throw new RunEngineError("PACKAGE_NOT_FOUND", "Package not found.");
+      }
+      const { ephemeral: fetcher } = deps;
+      // Admission before any fetch: a place in the owner's queue (BUSY past
+      // the cap), then a preparation slot, so concurrent ephemeral queries
+      // wait behind the same bounds as checkout preparation instead of all
+      // downloading at once. Both are held until the run is registered (the
+      // queue place) or has built its repo map (the preparation slot), and
+      // released on every earlier path.
+      const releaseQueueRoom = reserveQueueRoom(input.ownerId);
+      let releasePrep: (() => void) | undefined;
+      let source: Awaited<ReturnType<typeof fetcher.acquire>> | undefined;
+      let launched = false;
+      try {
+        const prepRelease = await preparer.acquire(input.ownerId, input.signal);
+        let prepReleased = false;
+        releasePrep = () => {
+          if (prepReleased) return;
+          prepReleased = true;
+          prepRelease();
+        };
+        requireRunning();
+        // Fetch errors (unknown package or version, too large, …) reach the
+        // caller as RepoError, before anything is created.
+        source = await fetcher.acquire({
+          ...(input.identifier ? { identifier: input.identifier } : {}),
+          ...(input.gitUrl ? { gitUrl: input.gitUrl } : {}),
+          ...(input.version ? { version: input.version } : {}),
+          ...(input.ref ? { ref: input.ref } : {}),
+          ttlMs: config.ephemeralCacheTtlMs ?? DEFAULT_EPHEMERAL_CACHE_TTL_MS,
+          ...(input.signal ? { signal: input.signal } : {}),
+        });
+        const acquired = source;
+        let released = false;
+        const release = async () => {
+          if (released) return;
+          released = true;
+          await acquired.release().catch((error: unknown) => {
+            console.warn("[runs] could not release an ephemeral source", error);
+          });
+        };
+        requireRunning();
+        const conversation = await store.createConversation({
+          ownerId: input.ownerId,
+          packageId: null,
+          packageIdentifier: acquired.packageIdentifier,
+          requestedVersion: input.version ?? null,
+          requestedRef: input.ref ?? null,
+          checkoutId: null,
+          commitSha: acquired.commitSha,
+          resolvedFrom: acquired.resolvedFrom,
+          origin: "mcp",
+          mcpAgentTokenId: input.mcp?.agentTokenId ?? null,
+          mcpGrantId: input.mcp?.grantId ?? null,
+          mcpConnectionLabel: input.mcp?.label ?? null,
+          title: titleFrom(input.text) || acquired.packageIdentifier,
+        });
+        const started = await launchMainRun({
+          conversation,
+          trigger: "mcp_query",
+          text: input.text,
+          history: [],
+          ephemeral: {
+            root: acquired.dir,
+            subdirectory: acquired.subdirectory,
+            release,
+            releasePrep,
+            maxIterations: Math.min(
+              config.ephemeralMaxIterations ?? MAX_EPHEMERAL_ITERATIONS,
+              MAX_EPHEMERAL_ITERATIONS,
+            ),
+            timeoutMs: Math.min(
+              config.ephemeralTimeoutMs ?? MAX_EPHEMERAL_TIMEOUT_MS,
+              MAX_EPHEMERAL_TIMEOUT_MS,
+            ),
+            model: config.ephemeralModel ?? models.helperModel,
+          },
+        });
+        // From here the run owns the source and the preparation slot.
+        launched = true;
+        return { ...started, commitSha: acquired.commitSha, resolvedFrom: acquired.resolvedFrom };
+      } finally {
+        // The run is registered (it counts itself as waiting) or never will be.
+        releaseQueueRoom();
+        if (!launched) {
+          releasePrep?.();
+          await source?.release().catch((error: unknown) => {
+            console.warn("[runs] could not release an ephemeral source", error);
+          });
+        }
       }
     },
 

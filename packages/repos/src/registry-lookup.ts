@@ -25,7 +25,7 @@ const TIMEOUT_MS = 5_000;
 /** crates.io and PyPI answers carry every release; big projects run to a few MB. */
 const MAX_BYTES = 10 * 1024 * 1024;
 /** crates.io refuses requests without a User-Agent (its crawler policy). */
-const USER_AGENT = "cockpit-context/1.1.1 (+https://github.com/FlyCockpit/context)";
+export const USER_AGENT = "cockpit-context/1.1.1 (+https://github.com/FlyCockpit/context)";
 const WELL_KNOWN_HOSTS = new Set(["github.com", "gitlab.com", "bitbucket.org"]);
 
 export interface RegistrySuggestion {
@@ -53,13 +53,13 @@ export interface RegistryLookupDeps {
   timeoutMs?: number;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
+export function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
 }
 
-function asString(value: unknown): string | null {
+export function asString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
@@ -138,7 +138,7 @@ export function normalizeRepositoryUrl(
   return candidate;
 }
 
-function cleanSubdirectory(value: string | null): string | null {
+export function cleanSubdirectory(value: string | null): string | null {
   if (value === null) return null;
   const trimmed = value.replace(/^\.?\/+/, "").replace(/\/+$/, "");
   if (trimmed.length === 0 || trimmed.length > 300) return null;
@@ -289,13 +289,17 @@ type Fetched =
   | { status: "not_found" }
   | { status: "unavailable" };
 
-async function fetchJson(url: string, deps: RegistryLookupDeps): Promise<Fetched> {
+export async function fetchJson(
+  url: string,
+  deps: RegistryLookupDeps & { signal?: AbortSignal },
+): Promise<Fetched> {
   const fetchImpl = deps.fetch ?? fetch;
+  const timeout = AbortSignal.timeout(deps.timeoutMs ?? TIMEOUT_MS);
   try {
     const response = await fetchImpl(url, {
       headers: { accept: "application/json", "user-agent": USER_AGENT },
       redirect: "error",
-      signal: AbortSignal.timeout(deps.timeoutMs ?? TIMEOUT_MS),
+      signal: deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout,
     });
     if (response.status === 404 || response.status === 410) return { status: "not_found" };
     if (!response.ok) return { status: "unavailable" };

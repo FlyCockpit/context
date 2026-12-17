@@ -98,6 +98,15 @@ const MAPPING: Record<DomainCode, { code: OrpcCode; message: string }> = {
     code: "CONFLICT",
     message: "This repository is being cloned or fetched. Try again in a few minutes.",
   },
+  EPHEMERAL_SOURCE_NOT_FOUND: {
+    code: "NOT_FOUND",
+    message: "No public source code was found for that package.",
+  },
+  EPHEMERAL_TOO_LARGE: { code: "BAD_REQUEST", message: "That source is too large to fetch." },
+  EPHEMERAL_ARCHIVE_INVALID: {
+    code: "BAD_GATEWAY",
+    message: "The published source archive could not be read safely.",
+  },
   GIT_FAILED: { code: "BAD_GATEWAY", message: "The git server refused or failed the request." },
   GIT_TIMEOUT: { code: "GATEWAY_TIMEOUT", message: "The git server took too long to answer." },
   PACKAGE_NOT_FOUND: { code: "NOT_FOUND", message: "Package not found." },

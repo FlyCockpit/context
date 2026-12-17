@@ -49,7 +49,8 @@ export interface ConversationForRun {
 
 export interface NewConversation {
   ownerId: string;
-  packageId: string;
+  /** Null for an ephemeral (unindexed) query: `packageIdentifier` names what was fetched. */
+  packageId: string | null;
   packageIdentifier: string;
   requestedVersion: string | null;
   requestedRef: string | null;

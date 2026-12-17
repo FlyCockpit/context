@@ -280,6 +280,21 @@ describe("runGit process group", () => {
       }
     }
   });
+
+  it("runs git under the memory boundary and rejects with EPHEMERAL_TOO_LARGE when RSS exceeds the cap", async () => {
+    const ok = await runGit(["--version"], { maxMemoryBytes: 512 * 1024 * 1024 });
+    expect(ok.stdout).toMatch(/^git version /);
+
+    if (process.platform === "linux") {
+      await expect(
+        runGit(aliasRun("sleep 2"), {
+          gitDir: fixture.bareDir,
+          maxMemoryBytes: 1,
+          timeoutMs: 5_000,
+        }),
+      ).rejects.toMatchObject({ code: "EPHEMERAL_TOO_LARGE" });
+    }
+  });
 });
 
 describe("revParseCommit", () => {

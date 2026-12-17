@@ -12,7 +12,13 @@ import {
   type RegisteredJob,
   startPeriodicJob,
 } from "@cockpit-context/jobs";
-import { recoverInterruptedGitWork, sweepTmpDir, sweepTrash } from "@cockpit-context/repos";
+import {
+  clearEphemeralCache,
+  recoverInterruptedGitWork,
+  sweepEphemeralDir,
+  sweepTmpDir,
+  sweepTrash,
+} from "@cockpit-context/repos";
 import { pruneStorageJob } from "@cockpit-context/repos/jobs";
 import { getRunEngine, onSummaryFailure } from "@cockpit-context/runs";
 import { summarizeCheckoutJob } from "@cockpit-context/runs/jobs";
@@ -86,6 +92,11 @@ export async function startBackgroundJobs(): Promise<BackgroundJobs> {
   // COCKPIT_CONTEXT_DATA_DIR/tmp is live at boot.
   await sweepTmpDir().catch((error: unknown) => {
     console.warn("[jobs] could not sweep the git temp directory", error);
+  });
+  // Ephemeral query sources (COCKPIT_CONTEXT_DATA_DIR/ephemeral) a crashed
+  // process left behind: none is in use at boot.
+  await sweepEphemeralDir().catch((error: unknown) => {
+    console.warn("[jobs] could not sweep the ephemeral source directory", error);
   });
   // Runs that were queued or running when the last process died are
   // interrupted and their checkout leases released, before anything new starts.
@@ -210,6 +221,10 @@ export async function startBackgroundJobs(): Promise<BackgroundJobs> {
       // that started them) and let them save their state before the drain.
       const runsSettled = await runs.shutdown(RUN_SHUTDOWN_MS);
       if (!runsSettled) console.error("[runs] Agent runs did not settle before shutdown.");
+      // After the runs: each releases its ephemeral source as it ends.
+      await clearEphemeralCache().catch((error: unknown) => {
+        console.warn("[jobs] could not clear the ephemeral source cache", error);
+      });
       stopSummaryAlerts();
       return runner.stop();
     },

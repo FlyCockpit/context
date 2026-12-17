@@ -90,6 +90,36 @@ describe("answer and version reuse caches", () => {
   });
 });
 
+describe("ephemeral queries", () => {
+  it("are off by default with tight caps", () => {
+    expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED.parse(undefined)).toBe(false);
+    expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED.parse("true")).toBe(true);
+    expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_MODEL.parse(undefined)).toBeUndefined();
+    expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS.parse(undefined)).toBe(15);
+    expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS.parse(undefined)).toBe(120);
+    // The ceilings themselves are accepted; anything above is refused (below).
+    expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS.parse("15")).toBe(15);
+    expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS.parse("120")).toBe(120);
+    expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_CACHE_TTL_SECONDS.parse(undefined)).toBe(900);
+    expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_CACHE_TTL_SECONDS.parse("0")).toBe(0);
+  });
+
+  it.each([
+    ["COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED", "yes"],
+    ["COCKPIT_CONTEXT_EPHEMERAL_MODEL", ""],
+    ["COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS", "0"],
+    ["COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS", "16"],
+    ["COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS", "31"],
+    ["COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS", "9"],
+    ["COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS", "121"],
+    ["COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS", "301"],
+    ["COCKPIT_CONTEXT_EPHEMERAL_CACHE_TTL_SECONDS", "-1"],
+    ["COCKPIT_CONTEXT_EPHEMERAL_CACHE_TTL_SECONDS", "3601"],
+  ] as const)("refuses %s=%s", (key, value) => {
+    expect(serverVars[key].safeParse(value).success).toBe(false);
+  });
+});
+
 describe("COCKPIT_CONTEXT_GIT_HOST_ALLOWLIST", () => {
   const schema = serverVars.COCKPIT_CONTEXT_GIT_HOST_ALLOWLIST;
 

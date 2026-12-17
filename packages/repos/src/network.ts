@@ -40,6 +40,12 @@ export interface ConnectSpec {
 
 export interface NetworkDeps {
   resolver?: HostResolver;
+  /**
+   * Whether `COCKPIT_CONTEXT_GIT_HOST_ALLOWLIST` may admit internal addresses
+   * (default true). Ephemeral queries pass false: a caller-named URL must
+   * never reach an operator-allowlisted internal git host.
+   */
+  allowInternalAllowlist?: boolean;
 }
 
 function shellQuote(value: string): string {
@@ -102,8 +108,12 @@ export async function withGitNetwork<T>(
 ): Promise<T> {
   spec.signal?.throwIfAborted();
   const { remote } = spec;
+  const policy = {
+    signal: spec.signal,
+    ...(deps.allowInternalAllowlist === false ? { allowlist: [] } : {}),
+  };
   if (remote.kind === "https") {
-    const address = await resolvePublicAddress(remote.host, deps.resolver, { signal: spec.signal });
+    const address = await resolvePublicAddress(remote.host, deps.resolver, policy);
     const config =
       isIP(remote.host) === 0 ? [curlResolveEntry(remote.host, remote.port, address)] : [];
     spec.signal?.throwIfAborted();
@@ -132,7 +142,7 @@ export async function withGitNetwork<T>(
       { host: remote.host, port: remote.port },
     );
   }
-  const address = await resolvePublicAddress(remote.host, deps.resolver, { signal: spec.signal });
+  const address = await resolvePublicAddress(remote.host, deps.resolver, policy);
   const privateKey =
     spec.privateKey ?? (await loadSshPrivateKey({ ownerId: spec.ownerId, keyId: spec.sshKeyId! }));
 

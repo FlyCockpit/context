@@ -112,6 +112,12 @@ function fakeEngine({ finishAfterMs }: { finishAfterMs: number }) {
       commitSha: "a".repeat(40),
       resolvedFrom: "tag:v5.0.0",
     })),
+    startEphemeralConversation: vi.fn(async (_input: { identifier?: string; gitUrl?: string }) => ({
+      conversationId: "conv-1",
+      runId: "run-1",
+      commitSha: "b".repeat(40),
+      resolvedFrom: "ephemeral:tarball:3.0.1",
+    })),
     waitForRun: vi.fn(
       async (input: {
         ownerId: string;
@@ -167,6 +173,7 @@ function deps(
       throw new Error("answer reuse is off in this test");
     },
     spendOf: async () => PRICED_SPEND,
+    ephemeralEnabled: () => false,
   };
 }
 
@@ -328,6 +335,113 @@ describe("query_dependency", () => {
     await expect(runQueryDependency(INPUT, ctx, deps(engine))).rejects.toMatchObject({
       code: "MODEL_NOT_CONFIGURED",
     });
+  });
+});
+
+describe("ephemeral queries", () => {
+  const notListed = async () => {
+    throw new McpToolError("PACKAGE_NOT_FOUND", "No dependency named npm:is-odd is in this list.");
+  };
+  const UNLISTED = { identifier: "npm:is-odd", question: "Is 3 odd?", version: "3.0.1" };
+
+  it("keeps PACKAGE_NOT_FOUND and fetches nothing when the flag is off", async () => {
+    const engine = fakeEngine({ finishAfterMs: 0 });
+    const dependencies = { ...deps(engine), findPackage: notListed };
+    await expect(runQueryDependency(UNLISTED, context().ctx, dependencies)).rejects.toMatchObject({
+      code: "PACKAGE_NOT_FOUND",
+    });
+    expect(engine.startEphemeralConversation).not.toHaveBeenCalled();
+  });
+
+  it("refuses a git_url when the flag is off", async () => {
+    const engine = fakeEngine({ finishAfterMs: 0 });
+    await expect(
+      runQueryDependency(
+        { git_url: "https://github.com/o/r", question: "How?" },
+        context().ctx,
+        deps(engine),
+      ),
+    ).rejects.toMatchObject({ code: "GIT_URL_NOT_ENABLED" });
+    expect(engine.startEphemeralConversation).not.toHaveBeenCalled();
+  });
+
+  it("keeps an indexed package on the indexed path when the flag is on", async () => {
+    const engine = fakeEngine({ finishAfterMs: 0 });
+    const dependencies = { ...deps(engine), ephemeralEnabled: () => true };
+    const result = await runQueryDependency(INPUT, context().ctx, dependencies);
+    expect(result).toMatchObject({ status: "completed" });
+    expect(engine.startConversation).toHaveBeenCalledOnce();
+    expect(engine.startEphemeralConversation).not.toHaveBeenCalled();
+  });
+
+  it("investigates an unlisted identifier ephemerally, answerable through get_query_result, proposing nothing", async () => {
+    const prisma = (await import("@cockpit-context/db")).default;
+    const engine = fakeEngine({ finishAfterMs: 60 });
+    const dependencies = {
+      ...deps(engine, 0.01),
+      findPackage: notListed,
+      ephemeralEnabled: () => true,
+    };
+    const first = await runQueryDependency(UNLISTED, context().ctx, dependencies);
+    expect(first).toMatchObject({
+      status: "running",
+      query_id: "run-1",
+      version_resolved: { sha: "b".repeat(40), from: "ephemeral:tarball:3.0.1" },
+    });
+    expect(engine.startEphemeralConversation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ownerId: "user-a",
+        identifier: "npm:is-odd",
+        version: "3.0.1",
+        ref: null,
+        text: "Is 3 odd?",
+        mcp: { agentTokenId: "tok-1", grantId: null, label: "Claude Code" },
+      }),
+    );
+    expect(engine.startConversation).not.toHaveBeenCalled();
+    const later = await runGetQueryResult({ query_id: "run-1", wait_seconds: 1 }, context().ctx, {
+      ...dependencies,
+      maxWaitSeconds: () => 1,
+    });
+    expect(later).toMatchObject({ status: "completed", answer: "Use escapeStringRegexp()." });
+    expect(prisma.packageProposal.create).not.toHaveBeenCalled();
+    expect(prisma.packageProposal.upsert).not.toHaveBeenCalled();
+  });
+
+  it("passes a git_url (and ref) straight to the ephemeral start", async () => {
+    const engine = fakeEngine({ finishAfterMs: 0 });
+    const dependencies = { ...deps(engine), ephemeralEnabled: () => true };
+    const result = await runQueryDependency(
+      { git_url: "https://github.com/o/r", question: "How?", ref: "main" },
+      context().ctx,
+      dependencies,
+    );
+    expect(result).toMatchObject({ status: "completed" });
+    expect(engine.startEphemeralConversation).toHaveBeenCalledWith(
+      expect.objectContaining({ gitUrl: "https://github.com/o/r", ref: "main", version: null }),
+    );
+    expect(engine.startEphemeralConversation.mock.calls[0]?.[0]).not.toHaveProperty("identifier");
+  });
+
+  it("maps fetch refusals to fixed agent-facing errors", async () => {
+    const engine = fakeEngine({ finishAfterMs: 0 });
+    const dependencies = { ...deps(engine), findPackage: notListed, ephemeralEnabled: () => true };
+    const cases = [
+      ["EPHEMERAL_SOURCE_NOT_FOUND", "PACKAGE_NOT_FOUND"],
+      ["EPHEMERAL_TOO_LARGE", "SOURCE_TOO_LARGE"],
+      ["EPHEMERAL_ARCHIVE_INVALID", "SOURCE_INVALID"],
+    ] as const;
+    for (const [repoCode, toolCode] of cases) {
+      engine.startEphemeralConversation.mockRejectedValueOnce(
+        new RepoError(repoCode, "registry said: secret detail"),
+      );
+      const error = await runQueryDependency(UNLISTED, context().ctx, dependencies).catch(
+        (thrown) => thrown,
+      );
+      expect(error).toBeInstanceOf(McpToolError);
+      expect(error.code).toBe(toolCode);
+      expect(error.message).not.toContain("secret detail");
+    }
   });
 });
 

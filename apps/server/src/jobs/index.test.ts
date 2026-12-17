@@ -12,6 +12,8 @@ const state = vi.hoisted(() => ({
   startPeriodicJob: vi.fn(),
   scheduleStops: [] as Array<ReturnType<typeof vi.fn>>,
   sweepTmpDir: vi.fn(),
+  sweepEphemeralDir: vi.fn(async () => {}),
+  clearEphemeralCache: vi.fn(async () => {}),
   sweepTrash: vi.fn(async () => 0),
   sweepStaleSnapshotSyncs: vi.fn(async () => 0),
   recoverInterruptedGitWork: vi.fn(),
@@ -52,6 +54,8 @@ vi.mock("@cockpit-context/api/lib/snapshot-tasks", () => ({
 }));
 vi.mock("@cockpit-context/repos", () => ({
   sweepTmpDir: state.sweepTmpDir,
+  sweepEphemeralDir: state.sweepEphemeralDir,
+  clearEphemeralCache: state.clearEphemeralCache,
   sweepTrash: state.sweepTrash,
   recoverInterruptedGitWork: state.recoverInterruptedGitWork,
   fetchRepository: vi.fn(),
@@ -199,6 +203,26 @@ describe("startBackgroundJobs", () => {
     });
     await startBackgroundJobs();
     expect(order).toEqual(["sweep", "runner"]);
+  });
+
+  it("sweeps ephemeral sources at boot and clears them after the runs settle on stop", async () => {
+    const order: string[] = [];
+    state.sweepEphemeralDir.mockImplementation(async () => {
+      order.push("sweep-ephemeral");
+    });
+    state.runner.start.mockImplementation(async () => {
+      order.push("runner");
+    });
+    state.engine.shutdown.mockImplementation(async () => {
+      order.push("runs-shutdown");
+      return true;
+    });
+    state.clearEphemeralCache.mockImplementation(async () => {
+      order.push("clear-ephemeral");
+    });
+    const jobs = await startBackgroundJobs();
+    await jobs.stop();
+    expect(order).toEqual(["sweep-ephemeral", "runner", "runs-shutdown", "clear-ephemeral"]);
   });
 
   it("still starts when the sweep fails", async () => {

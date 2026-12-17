@@ -44,6 +44,15 @@ import { defineTool, type McpToolContext, McpToolError } from "./types";
  * overview override and model config joins the running investigation or
  * reuses its completed answer: same `query_id`, no new run.
  *
+ * Ephemeral queries (opt-in, COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED)
+ *
+ * An `identifier` that is not in the caller's list, or an explicit public
+ * HTTPS `git_url`, is fetched into a read-only temporary directory and
+ * investigated without helpers or LSP (`RunEngine.startEphemeralConversation`).
+ * Same `query_id` / `get_query_result` protocol; never answer reuse, and never
+ * a package proposal. With the flag off, an unknown identifier stays
+ * PACKAGE_NOT_FOUND and `git_url` is refused.
+ *
  * Query usage, documented in docs/mcp.md § Query cost
  *
  * A finished query's result carries `usage`, the spend of its main run plus
@@ -73,7 +82,7 @@ function maxResultWaitsPerUser(): number {
 /** The engine surface these tools use (a fake in tests). */
 export type QueryEngine = Pick<
   RunEngine,
-  "assertCanStart" | "startConversation" | "waitForRun" | "liveState"
+  "assertCanStart" | "startConversation" | "startEphemeralConversation" | "waitForRun" | "liveState"
 >;
 
 export interface QueryDeps {
@@ -92,6 +101,8 @@ export interface QueryDeps {
   answerReuse: () => AnswerReuse;
   /** The summed spend of a main run and its helper runs, owner-scoped; null once the run is gone. */
   spendOf: (ownerId: string, runId: string) => Promise<QuerySpend | null>;
+  /** COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED, read on every call. */
+  ephemeralEnabled: () => boolean;
 }
 
 /** A query's spend as stored: its main run's row plus its helper runs' rows. */
@@ -299,17 +310,23 @@ const defaultQueryDeps: QueryDeps = {
   reuseKey: defaultReuseKey,
   answerReuse: defaultAnswerReuse,
   spendOf: querySpend,
+  ephemeralEnabled: () => env.COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED,
 };
 
 const waitSecondsSchema = z.number().int().min(0).max(3600).optional();
 
 const queryInput = z
   .object({
-    identifier: z.string().trim().min(1).max(300),
+    identifier: z.string().trim().min(1).max(300).optional(),
+    git_url: z.string().trim().min(1).max(2_048).optional(),
     question: z.string().trim().min(1).max(MAX_QUESTION_LENGTH),
     version: z.string().trim().min(1).max(100).optional(),
     ref: z.string().trim().min(1).max(250).optional(),
     wait_seconds: waitSecondsSchema,
+  })
+  .refine((value) => Boolean(value.identifier || value.git_url), {
+    message: "Give an identifier or a git_url",
+    path: ["identifier"],
   })
   .refine((value) => !(value.version && value.ref), {
     message: "Give a version or a ref, not both",
@@ -588,6 +605,26 @@ export function repoErrorToToolError(error: RepoError, identifier: string): McpT
             "CLONE_FAILED",
             `Cockpit Context could not clone or fetch ${identifier}: the git server refused or failed the request. Try again later, or ask the user to check the dependency's git URL in Cockpit Context.`,
           );
+    case "REPOSITORY_BUSY":
+      return new McpToolError(
+        "REPOSITORY_BUSY",
+        `Cockpit Context is busy preparing ${identifier} or other sources. Try again in a moment.`,
+      );
+    case "EPHEMERAL_SOURCE_NOT_FOUND":
+      return new McpToolError(
+        "PACKAGE_NOT_FOUND",
+        `Cockpit Context could not find public source code for ${identifier} at that version. Check the identifier and version (or pass a public HTTPS git_url), or call list_dependencies.`,
+      );
+    case "EPHEMERAL_TOO_LARGE":
+      return new McpToolError(
+        "SOURCE_TOO_LARGE",
+        `The source of ${identifier} is too large to investigate without adding it. Ask the user to add it in Cockpit Context.`,
+      );
+    case "EPHEMERAL_ARCHIVE_INVALID":
+      return new McpToolError(
+        "SOURCE_INVALID",
+        `The published source of ${identifier} could not be read safely. Try a git_url or ref instead, or ask the user to add it in Cockpit Context.`,
+      );
     case "PRIVATE_ADDRESS":
     case "HOST_UNRESOLVABLE":
     case "INVALID_REMOTE_URL":
@@ -645,15 +682,81 @@ function connectionOf(identity: McpIdentity) {
     : { agentTokenId: null, grantId: identity.credential.grantId, label: identity.label };
 }
 
+/** A question about a public package that is not in the caller's list (or a `git_url`). */
+async function runEphemeralQuery(
+  input: z.output<typeof queryInput>,
+  ctx: McpToolContext,
+  deps: QueryDeps,
+) {
+  const ownerId = ctx.identity.userId;
+  const label = (input.identifier ?? input.git_url ?? "").slice(0, 300);
+  const timeoutMs = waitMs(input.wait_seconds, deps);
+  await ctx.progress(`fetching ${label} (not in the user's list; read-only temporary copy)`);
+  const stopFetchProgress = every(deps.progressIntervalMs, () => {
+    void ctx.progress(`fetching ${label}`);
+  });
+  let started: Awaited<ReturnType<QueryEngine["startEphemeralConversation"]>>;
+  try {
+    started = await deps.engine().startEphemeralConversation({
+      ownerId,
+      ...(input.identifier ? { identifier: input.identifier } : {}),
+      ...(input.git_url ? { gitUrl: input.git_url } : {}),
+      text: input.question,
+      version: input.version ?? null,
+      ref: input.ref ?? null,
+      mcp: connectionOf(ctx.identity),
+      signal: ctx.signal,
+    });
+  } catch (error) {
+    if (isRepoError(error)) throw repoErrorToToolError(error, label);
+    if (isRunEngineError(error)) throw engineErrorToToolError(error.code);
+    throw error;
+  } finally {
+    stopFetchProgress();
+  }
+  await ctx.progress(`investigating ${started.commitSha.slice(0, 12)} (${started.resolvedFrom})`);
+  const snapshot = await waitWithProgress(
+    { ownerId, runId: started.runId, conversationId: started.conversationId, timeoutMs },
+    ctx,
+    deps,
+  );
+  const result = queryResult(snapshot, { sha: started.commitSha, from: started.resolvedFrom });
+  const usage = await finishedQueryUsage(snapshot, ownerId, deps);
+  return usage === undefined ? result : { ...result, usage };
+}
+
 export async function runQueryDependency(
   input: z.output<typeof queryInput>,
   ctx: McpToolContext,
   deps: QueryDeps = defaultQueryDeps,
 ) {
   const ownerId = ctx.identity.userId;
-  const pkg = await deps.findPackage(ownerId, input.identifier, {
-    allowPropose: ctx.identity.allowPropose,
-  });
+  if (input.git_url || !input.identifier) {
+    if (!deps.ephemeralEnabled()) {
+      throw new McpToolError(
+        "GIT_URL_NOT_ENABLED",
+        "This Cockpit Context server does not query git URLs directly. Call list_dependencies and pass its `identifier`.",
+      );
+    }
+    return runEphemeralQuery(input, ctx, deps);
+  }
+  let pkg: Awaited<ReturnType<QueryDeps["findPackage"]>>;
+  try {
+    pkg = await deps.findPackage(ownerId, input.identifier, {
+      allowPropose: ctx.identity.allowPropose,
+    });
+  } catch (error) {
+    // Not in the user's list: the indexed path's refusal, unless ephemeral
+    // queries are on. A malformed identifier is refused by the fetch as well.
+    if (
+      error instanceof McpToolError &&
+      error.code === "PACKAGE_NOT_FOUND" &&
+      deps.ephemeralEnabled()
+    ) {
+      return runEphemeralQuery(input, ctx, deps);
+    }
+    throw error;
+  }
   const timeoutMs = waitMs(input.wait_seconds, deps);
   const target = input.version
     ? `version ${input.version}`
@@ -796,6 +899,7 @@ export function createQueryTools(deps: QueryDeps = defaultQueryDeps) {
       description: [
         "Ask how to use one of the user's dependencies. Cockpit Context reads the dependency's real source code at the exact version and answers.",
         "Call list_dependencies first and pass its `identifier`.",
+        "When the server enables ephemeral queries, you may also pass any public `<ecosystem>:<name>` (npm, pypi, cargo, go, rubygems, packagist, hex, pub, jsr, maven, nuget, or git:<owner>/<repo>) that is not in list_dependencies, or a public HTTPS `git_url` instead of `identifier`: it is fetched into a temporary read-only copy and investigated with tighter limits; otherwise such a call is refused.",
         "Pass the exact version from the project's lockfile as `version` whenever you know it (or a git `ref`); with neither, the default branch is used.",
         "Ask one focused question with the context you have (what you are building, the error you see), but never secrets: the question is sent to an AI model provider.",
         "The answer is AI-generated and can be wrong; verify it against the code.",

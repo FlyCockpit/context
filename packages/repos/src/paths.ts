@@ -10,6 +10,8 @@ import { dataDir } from "./config";
  *   repos/<repositoryId>.git          bare, blobless clone
  *   checkouts/<repositoryId>/<sha>/   detached worktree
  *   tmp/                              per-invocation SSH key + known_hosts dirs
+ *   ephemeral/<key>-<rand>/           read-only sources of unindexed (ephemeral)
+ *                                     queries, refcounted and TTL-pruned
  *   repos/.trash/, checkouts/.trash/  deleted clones and worktrees, removed in
  *                                     the background (sweepTrash); one per root
  *                                     so a rename never crosses filesystems
@@ -42,6 +44,11 @@ function checkoutsRoot(): string {
 
 export function tmpRoot(): string {
   return path.join(dataDir(), "tmp");
+}
+
+/** Ephemeral query sources: never under repos/ or checkouts/, so pruning and accounting ignore them. */
+export function ephemeralRoot(): string {
+  return path.join(dataDir(), "ephemeral");
 }
 
 /** The trash directory of the root `target` sits in (repos/ or checkouts/). */
@@ -89,7 +96,7 @@ function insideRoots(target: string, roots: string[]): string {
  * of the roots, so a bad id can never remove the root itself or escape.
  */
 export async function removeInsideDataDir(target: string): Promise<void> {
-  const resolved = insideRoots(target, [reposRoot(), checkoutsRoot(), tmpRoot()]);
+  const resolved = insideRoots(target, [reposRoot(), checkoutsRoot(), tmpRoot(), ephemeralRoot()]);
   await rm(resolved, { recursive: true, force: true });
 }
 
@@ -174,6 +181,12 @@ function scheduleTrashSweep(): void {
 export async function makeInvocationTmpDir(): Promise<string> {
   await mkdir(tmpRoot(), { recursive: true, mode: 0o700 });
   return mkdtemp(path.join(tmpRoot(), "inv-"));
+}
+
+/** A fresh 0700 staging directory under ephemeral/ for one clone or extraction. */
+export async function makeEphemeralStagingDir(): Promise<string> {
+  await mkdir(ephemeralRoot(), { recursive: true, mode: 0o700 });
+  return mkdtemp(path.join(ephemeralRoot(), ".staging-"));
 }
 
 /**

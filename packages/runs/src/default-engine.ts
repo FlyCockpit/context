@@ -7,6 +7,7 @@ import {
 } from "@cockpit-context/explore";
 import { enqueueJob } from "@cockpit-context/jobs";
 import {
+  acquireEphemeralSource,
   cachedResolveTarget,
   ensureRepository,
   materializeCheckout,
@@ -82,6 +83,8 @@ export function getRunEngine(): RunEngine {
     repos: { resolveTarget: cachedResolveTarget, ensureRepository, materializeCheckout },
     explore: { run: runExploreAgent, summarize: generateCheckoutSummary, repoMap: generateRepoMap },
     lsp,
+    // Off unless COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED (`config.ephemeralEnabled`).
+    ephemeral: { acquire: acquireEphemeralSource },
     onSummaryFailed: notifySummaryFailure,
     jobs: {
       async enqueueSummary(request) {

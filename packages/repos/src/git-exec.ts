@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 
 import { RepoError } from "./errors";
 
@@ -71,6 +73,12 @@ export interface RunGitOptions {
   timeoutMs?: number;
   /** Cap per stream; exceeding it kills git and fails the call. */
   maxOutputBytes?: number;
+  /**
+   * Cap aggregate RSS (bytes) across git and its child process group, and
+   * enforce an inherited `RLIMIT_AS` ceiling on Linux (`prlimit --as`) so
+   * `index-pack` or a helper cannot exhaust memory during fetch/checkout.
+   */
+  maxMemoryBytes?: number;
   signal?: AbortSignal;
   /**
    * Non-zero exit codes the caller inspects itself: the call resolves with
@@ -186,21 +194,65 @@ function killGroup(pid: number | undefined): void {
   }
 }
 
-type KillReason = "timeout" | "abort" | "output";
+type KillReason = "timeout" | "abort" | "output" | "memory";
+
+const PRLIMIT_BIN = "/usr/bin/prlimit";
+const RSS_POLL_INTERVAL_MS = 100;
+const MIN_VIRTUAL_AS_BYTES = 1024 * 1024 * 1024;
+const OOM_STDERR = /out of memory|malloc failed|cannot allocate memory/i;
+
+/**
+ * Sum VmRSS (bytes) for every Linux process currently in process group `pgid`.
+ * Best-effort: processes that exit mid-scan are skipped.
+ */
+async function sumProcessGroupRssBytes(pgid: number): Promise<number> {
+  let entries: string[];
+  try {
+    entries = await readdir("/proc");
+  } catch {
+    return 0;
+  }
+  let total = 0;
+  for (const name of entries) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const stat = await readFile(`/proc/${name}/stat`, "utf8");
+      const rparen = stat.lastIndexOf(")");
+      if (rparen === -1) continue;
+      const fields = stat.slice(rparen + 2).split(" ");
+      // fields[0]=state, [1]=ppid, [2]=pgrp
+      if (Number(fields[2]) !== pgid) continue;
+      const status = await readFile(`/proc/${name}/status`, "utf8");
+      const match = /^VmRSS:\s+(\d+)\s+kB$/m.exec(status);
+      if (match) total += Number(match[1]) * 1024;
+    } catch {
+      // Process exited or unreadable between readdir and readFile.
+    }
+  }
+  return total;
+}
 
 /** Run git once. Resolves on exit 0; rejects with GitCommandError otherwise. */
 export function runGit(args: readonly string[], options: RunGitOptions = {}): Promise<GitResult> {
   const argv = gitArgv(args, options);
   const timeout = options.timeoutMs ?? LOCAL_GIT_TIMEOUT_MS;
   const maxBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+  const maxMemoryBytes = options.maxMemoryBytes;
   const subcommand = subcommandOf(args);
   const aborted = () =>
     new GitCommandError("GIT_FAILED", `git ${subcommand} was aborted.`, null, "");
   if (options.signal?.aborted) return Promise.reject(aborted());
 
+  const usePrlimit =
+    maxMemoryBytes !== undefined && process.platform === "linux" && existsSync(PRLIMIT_BIN);
+  const spawnCmd = usePrlimit ? PRLIMIT_BIN : "git";
+  const spawnArgs = usePrlimit
+    ? [`--as=${Math.max(maxMemoryBytes * 2, MIN_VIRTUAL_AS_BYTES)}`, "--", "git", ...argv]
+    : argv;
+
   return new Promise((resolve, reject) => {
     // Own process group (detached): a kill reaches every helper git started.
-    const child = spawn("git", argv, {
+    const child = spawn(spawnCmd, spawnArgs, {
       cwd: options.cwd,
       env: gitEnvironment(options.network?.env),
       detached: true,
@@ -211,9 +263,11 @@ export function runGit(args: readonly string[], options: RunGitOptions = {}): Pr
     const stderr: Buffer[] = [];
     let killReason: KillReason | null = null;
     let settled = false;
+    let rssTimer: ReturnType<typeof setTimeout> | undefined;
 
     const cleanup = () => {
       clearTimeout(timer);
+      clearTimeout(rssTimer);
       options.signal?.removeEventListener("abort", onAbort);
     };
     const settle = (fn: () => void) => {
@@ -239,6 +293,26 @@ export function runGit(args: readonly string[], options: RunGitOptions = {}): Pr
     const onAbort = () => kill("abort");
     const timer = setTimeout(() => kill("timeout"), timeout);
     options.signal?.addEventListener("abort", onAbort, { once: true });
+
+    if (maxMemoryBytes !== undefined && process.platform === "linux" && child.pid !== undefined) {
+      const pgid = child.pid;
+      const pollRss = () => {
+        rssTimer = setTimeout(() => {
+          sumProcessGroupRssBytes(pgid).then(
+            (rss) => {
+              if (settled || killReason || exited()) return;
+              if (rss > maxMemoryBytes) kill("memory");
+              else pollRss();
+            },
+            () => {
+              if (!settled && !killReason && !exited()) pollRss();
+            },
+          );
+        }, RSS_POLL_INTERVAL_MS);
+        rssTimer.unref?.();
+      };
+      pollRss();
+    }
 
     const collect = (chunks: Buffer[]) => {
       let bytes = 0;
@@ -290,6 +364,15 @@ export function runGit(args: readonly string[], options: RunGitOptions = {}): Pr
           );
           return;
         }
+        if (killReason === "memory") {
+          reject(
+            new RepoError(
+              "EPHEMERAL_TOO_LARGE",
+              `git ${subcommand} exceeded the memory cap (${Math.round((maxMemoryBytes ?? 0) / (1024 * 1024))} MiB).`,
+            ),
+          );
+          return;
+        }
         if (killReason === "output") {
           reject(
             new GitCommandError(
@@ -303,6 +386,15 @@ export function runGit(args: readonly string[], options: RunGitOptions = {}): Pr
         }
         if (code === 0 || (code !== null && options.okExitCodes?.includes(code))) {
           resolve({ stdout: Buffer.concat(stdout).toString("utf8"), stderr: err, exitCode: code });
+          return;
+        }
+        if (maxMemoryBytes !== undefined && OOM_STDERR.test(err)) {
+          reject(
+            new RepoError(
+              "EPHEMERAL_TOO_LARGE",
+              `git ${subcommand} exceeded the memory cap while unpacking the source.`,
+            ),
+          );
           return;
         }
         reject(gitFailure(args, code, err, options));

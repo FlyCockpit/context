@@ -3771,3 +3771,300 @@ describe("web conversations resolve inside their first run", () => {
     });
   });
 });
+
+describe("startEphemeralConversation", () => {
+  const ephemeralConfig: RunConfig = {
+    ...config,
+    ephemeralEnabled: true,
+    ephemeralMaxIterations: 15,
+    ephemeralTimeoutMs: 120_000,
+    ephemeralCacheTtlMs: 900_000,
+  };
+  let release: ReturnType<typeof vi.fn<() => Promise<void>>>;
+  let acquire: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    release = vi.fn(async () => {});
+    acquire = vi.fn(async () => ({
+      packageIdentifier: "npm:is-odd",
+      dir: "/data/ephemeral/abc",
+      subdirectory: null,
+      commitSha: SHA,
+      resolvedFrom: "ephemeral:tag:v3.0.1",
+      release,
+    }));
+  });
+
+  function ephemeralEngine(overrides: Partial<RunEngineDeps> = {}) {
+    return makeEngine({
+      config: ephemeralConfig,
+      ephemeral: { acquire } as unknown as RunEngineDeps["ephemeral"],
+      ...overrides,
+    });
+  }
+
+  const ASK = {
+    ownerId: OWNER,
+    identifier: "npm:is-odd",
+    text: "Is 3 odd?",
+    version: "3.0.1",
+    mcp: { agentTokenId: "tok1", label: "Claude Code" },
+  };
+
+  it("opens a package-less, checkout-less MCP conversation and runs capped, without helpers or LSP", async () => {
+    const engine = ephemeralEngine();
+    const started = await engine.startEphemeralConversation(ASK);
+    const snapshot = await engine.waitForRun({
+      ownerId: OWNER,
+      runId: started.runId,
+      timeoutMs: 5_000,
+    });
+    expect(snapshot).toMatchObject({ status: "completed", answer: "It pads." });
+    expect(started).toMatchObject({ commitSha: SHA, resolvedFrom: "ephemeral:tag:v3.0.1" });
+    expect(acquire).toHaveBeenCalledWith(
+      expect.objectContaining({ identifier: "npm:is-odd", version: "3.0.1", ttlMs: 900_000 }),
+    );
+    expect(store.conversations.get(started.conversationId)).toMatchObject({
+      packageId: null,
+      checkoutId: null,
+      packageIdentifier: "npm:is-odd",
+      commitSha: SHA,
+      resolvedFrom: "ephemeral:tag:v3.0.1",
+    });
+    const options = exploreRun.mock.calls[0]?.[0];
+    expect(options).toMatchObject({
+      root: "/data/ephemeral/abc",
+      allowDelegation: false,
+      maxIterations: 15,
+      timeoutMs: 120_000,
+      model: "vendor/helper",
+      package: { identifier: "npm:is-odd", commit: SHA },
+    });
+    expect(options?.lsp).toBeUndefined();
+    expect(options?.overview).toBeUndefined();
+    expect(store.runs.get(started.runId)).toMatchObject({
+      checkoutId: null,
+      model: "vendor/helper",
+      trigger: "mcp_query",
+    });
+    // No checkout was leased or materialized, no summary or prune enqueued.
+    expect(materialize).not.toHaveBeenCalled();
+    expect(enqueueSummary).not.toHaveBeenCalled();
+    expect(enqueuePrune).not.toHaveBeenCalled();
+    await settle();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("uses COCKPIT_CONTEXT_EPHEMERAL_MODEL when set", async () => {
+    const engine = ephemeralEngine({
+      config: { ...ephemeralConfig, ephemeralModel: "vendor/tiny" },
+    });
+    const started = await engine.startEphemeralConversation(ASK);
+    await engine.waitForRun({ ownerId: OWNER, runId: started.runId, timeoutMs: 5_000 });
+    expect(exploreRun.mock.calls[0]?.[0].model).toBe("vendor/tiny");
+  });
+
+  it("releases the source when the agent fails", async () => {
+    exploreRun.mockRejectedValue(new Error("provider down"));
+    const engine = ephemeralEngine();
+    const started = await engine.startEphemeralConversation(ASK);
+    const snapshot = await engine.waitForRun({
+      ownerId: OWNER,
+      runId: started.runId,
+      timeoutMs: 5_000,
+    });
+    expect(snapshot.status).toBe("failed");
+    await settle();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("releases the source when the conversation cannot be created", async () => {
+    vi.spyOn(store, "createConversation").mockRejectedValueOnce(new Error("db down"));
+    const engine = ephemeralEngine();
+    await expect(engine.startEphemeralConversation(ASK)).rejects.toThrow("db down");
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("refuses as PACKAGE_NOT_FOUND, fetching nothing, when ephemeral queries are off", async () => {
+    const engine = ephemeralEngine({ config });
+    await expect(engine.startEphemeralConversation(ASK)).rejects.toMatchObject({
+      code: "PACKAGE_NOT_FOUND",
+    });
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it("refuses before fetching when no model is set", async () => {
+    const engine = ephemeralEngine({ config: { ...ephemeralConfig, apiKey: undefined } });
+    await expect(engine.startEphemeralConversation(ASK)).rejects.toBeInstanceOf(RunEngineError);
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it("clamps iterations and timeout to the 15 / 120 s ceilings, whatever the config says", async () => {
+    const engine = ephemeralEngine({
+      config: { ...ephemeralConfig, ephemeralMaxIterations: 40, ephemeralTimeoutMs: 600_000 },
+    });
+    const started = await engine.startEphemeralConversation(ASK);
+    await engine.waitForRun({ ownerId: OWNER, runId: started.runId, timeoutMs: 5_000 });
+    expect(exploreRun.mock.calls[0]?.[0]).toMatchObject({ maxIterations: 15, timeoutMs: 120_000 });
+  });
+
+  it("keeps lower configured caps, and the ceilings when the config leaves them out", async () => {
+    const lower = ephemeralEngine({
+      config: { ...ephemeralConfig, ephemeralMaxIterations: 5, ephemeralTimeoutMs: 30_000 },
+    });
+    const first = await lower.startEphemeralConversation(ASK);
+    await lower.waitForRun({ ownerId: OWNER, runId: first.runId, timeoutMs: 5_000 });
+    expect(exploreRun.mock.calls[0]?.[0]).toMatchObject({ maxIterations: 5, timeoutMs: 30_000 });
+    const { ephemeralMaxIterations: _i, ephemeralTimeoutMs: _t, ...bare } = ephemeralConfig;
+    const unset = ephemeralEngine({ config: bare });
+    const second = await unset.startEphemeralConversation(ASK);
+    await unset.waitForRun({ ownerId: OWNER, runId: second.runId, timeoutMs: 5_000 });
+    expect(exploreRun.mock.calls[1]?.[0]).toMatchObject({ maxIterations: 15, timeoutMs: 120_000 });
+  });
+
+  describe("admission before fetching", () => {
+    /** An `acquire` whose fetches stay pending until `finish(i)`. */
+    function pendingFetches() {
+      const pending: Array<{ resolve: () => void; reject: (error: unknown) => void }> = [];
+      acquire.mockImplementation(
+        () =>
+          new Promise((resolve, reject) => {
+            pending.push({
+              resolve: () =>
+                resolve({
+                  packageIdentifier: "npm:is-odd",
+                  dir: "/data/ephemeral/abc",
+                  subdirectory: null,
+                  commitSha: SHA,
+                  resolvedFrom: "ephemeral:tag:v3.0.1",
+                  release,
+                }),
+              reject,
+            });
+          }),
+      );
+      return pending;
+    }
+
+    it("waits for a preparation slot before fetching", async () => {
+      const pending = pendingFetches();
+      const engine = ephemeralEngine({
+        config: { ...ephemeralConfig, maxConcurrentRuns: 1, maxConcurrentRunsPerUser: 1 },
+      });
+      const first = engine.startEphemeralConversation(ASK);
+      const second = engine.startEphemeralConversation({ ...ASK, text: "Is 5 odd?" });
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(1));
+      await settle();
+      // The second fetch has not started: the only preparation slot is taken.
+      expect(acquire).toHaveBeenCalledTimes(1);
+      pending[0]?.resolve();
+      const a = await first;
+      // Handed to the run, released once its repo map is built: the next fetch starts.
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(2));
+      pending[1]?.resolve();
+      const b = await second;
+      await engine.waitForRun({ ownerId: OWNER, runId: a.runId, timeoutMs: 5_000 });
+      await engine.waitForRun({ ownerId: OWNER, runId: b.runId, timeoutMs: 5_000 });
+      await settle();
+      expect(release).toHaveBeenCalledTimes(2);
+    });
+
+    it("holds a queue place while fetching, refusing past the queued-run cap", async () => {
+      const pending = pendingFetches();
+      const engine = ephemeralEngine({
+        config: { ...ephemeralConfig, maxQueuedRunsPerUser: 1 },
+      });
+      const first = engine.startEphemeralConversation(ASK);
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(1));
+      await expect(
+        engine.startEphemeralConversation({ ...ASK, text: "Is 5 odd?" }),
+      ).rejects.toMatchObject({ code: "BUSY" });
+      expect(acquire).toHaveBeenCalledTimes(1);
+      pending[0]?.resolve();
+      const started = await first;
+      await engine.waitForRun({ ownerId: OWNER, runId: started.runId, timeoutMs: 5_000 });
+    });
+
+    it("returns the queue place and the preparation slot when the fetch fails", async () => {
+      acquire.mockRejectedValueOnce(
+        Object.assign(new Error("too large"), { code: "EPHEMERAL_TOO_LARGE" }),
+      );
+      const engine = ephemeralEngine({
+        config: {
+          ...ephemeralConfig,
+          maxConcurrentRuns: 1,
+          maxConcurrentRunsPerUser: 1,
+          maxQueuedRunsPerUser: 1,
+        },
+      });
+      await expect(engine.startEphemeralConversation(ASK)).rejects.toThrow("too large");
+      expect(release).not.toHaveBeenCalled();
+      // Neither the queue place nor the slot leaked: the next query runs.
+      const started = await engine.startEphemeralConversation(ASK);
+      const snapshot = await engine.waitForRun({
+        ownerId: OWNER,
+        runId: started.runId,
+        timeoutMs: 5_000,
+      });
+      expect(snapshot.status).toBe("completed");
+    });
+
+    it("returns the queue place when aborted while waiting for a slot", async () => {
+      const pending = pendingFetches();
+      const engine = ephemeralEngine({
+        config: {
+          ...ephemeralConfig,
+          maxConcurrentRuns: 1,
+          maxConcurrentRunsPerUser: 1,
+          maxQueuedRunsPerUser: 2,
+        },
+      });
+      const first = engine.startEphemeralConversation(ASK);
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(1));
+      const controller = new AbortController();
+      const waiting = engine.startEphemeralConversation({ ...ASK, signal: controller.signal });
+      controller.abort(new Error("client gone"));
+      await expect(waiting).rejects.toThrow("client gone");
+      expect(acquire).toHaveBeenCalledTimes(1);
+      // The aborted waiter's place is free again: a second waiter is admitted.
+      const third = engine.startEphemeralConversation({ ...ASK, text: "Is 7 odd?" });
+      pending[0]?.resolve();
+      const a = await first;
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(2));
+      pending[1]?.resolve();
+      const c = await third;
+      await engine.waitForRun({ ownerId: OWNER, runId: a.runId, timeoutMs: 5_000 });
+      await engine.waitForRun({ ownerId: OWNER, runId: c.runId, timeoutMs: 5_000 });
+    });
+  });
+
+  it("a follow-up cannot re-create a checkout and ends package-deleted", async () => {
+    const engine = ephemeralEngine();
+    const started = await engine.startEphemeralConversation(ASK);
+    await engine.waitForRun({ ownerId: OWNER, runId: started.runId, timeoutMs: 5_000 });
+    const followUp = await engine.sendMessage({
+      ownerId: OWNER,
+      conversationId: started.conversationId,
+      text: "And 4?",
+    });
+    const snapshot = await engine.waitForRun({
+      ownerId: OWNER,
+      runId: followUp.runId,
+      timeoutMs: 5_000,
+    });
+    expect(snapshot).toMatchObject({ status: "failed", stopReason: "package-deleted" });
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("disables forced synthesis for ephemeral runs so iteration and time ceilings are hard", async () => {
+    const engine = ephemeralEngine();
+    const started = await engine.startEphemeralConversation(ASK);
+    await engine.waitForRun({ ownerId: OWNER, runId: started.runId, timeoutMs: 5_000 });
+    expect(exploreRun.mock.calls.at(-1)?.[0]).toMatchObject({
+      allowDelegation: false,
+      forceFinalAnswer: false,
+      maxIterations: 15,
+      timeoutMs: 120_000,
+    });
+  });
+});

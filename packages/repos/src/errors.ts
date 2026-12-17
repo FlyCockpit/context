@@ -72,7 +72,13 @@ export type RepoErrorCode =
   /** git exited non-zero (clone/fetch/worktree). */
   | "GIT_FAILED"
   /** git ran past its time budget and was killed. */
-  | "GIT_TIMEOUT";
+  | "GIT_TIMEOUT"
+  /** An ephemeral (unindexed) query names a package or repository no public source has. */
+  | "EPHEMERAL_SOURCE_NOT_FOUND"
+  /** An ephemeral source exceeds the download, extracted-size or file-count caps. */
+  | "EPHEMERAL_TOO_LARGE"
+  /** An ephemeral source archive is malformed or holds a refused entry (link, device, traversal). */
+  | "EPHEMERAL_ARCHIVE_INVALID";
 
 export type RepoErrorDetails = {
   /** Up to 10 semver-sorted tag names near the requested version. */
@@ -101,6 +107,9 @@ const PERMANENT_CODES: ReadonlySet<RepoErrorCode> = new Set<RepoErrorCode>([
   "REPOSITORY_NOT_FOUND",
   "PACKAGE_SNAPSHOT_REF_MISSING",
   "CHECKOUT_NOT_FOUND",
+  "EPHEMERAL_SOURCE_NOT_FOUND",
+  "EPHEMERAL_TOO_LARGE",
+  "EPHEMERAL_ARCHIVE_INVALID",
 ]);
 
 export class RepoError extends Error {
