@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://shieldcn.dev/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://github.com/FlyCockpit/context/releases"><img src="https://shieldcn.dev/github/FlyCockpit/context/release.svg" alt="GitHub release"></a>
-  <a href="https://nodejs.org"><img src="https://shieldcn.dev/badge/Node.js-26.13.1-339933.svg?logo=nodedotjs" alt="Node.js 26.13.1"></a>
+  <a href="https://nodejs.org"><img src="https://shieldcn.dev/badge/Node.js-26.15.1-339933.svg?logo=nodedotjs" alt="Node.js 26.15.1"></a>
   <a href="https://react.dev"><img src="https://shieldcn.dev/badge/React-19-087EA4.svg?logo=react" alt="React 19"></a>
   <a href="https://tanstack.com"><img src="https://shieldcn.dev/badge/TanStack-Router%20%C2%B7%20Query-FF4154.svg?logo=tanstack" alt="TanStack Router and Query"></a>
   <a href="https://hono.dev"><img src="https://shieldcn.dev/badge/Hono-oRPC-E36002.svg?logo=hono" alt="Hono with oRPC"></a>
@@ -42,7 +42,7 @@ Repository reuse does not share users' conversations or imply a cross-user answe
 
 ## Quick start
 
-Prerequisites: git, Node.js 26.13.1 (`nvm use` reads `.nvmrc`), Docker or Podman with Compose, free local ports 5432 (PostgreSQL), 1025 and 8025 (Mailpit), and optionally user-managed `portless` (`npm install -g portless`) for local HTTPS; without it use `pnpm dev:raw`. pnpm 12 is installed by the repository's verified installer below. Real answers need an [OpenRouter](https://openrouter.ai) API key; to try the app without one, use the local fake model in [local MCP development](./docs/mcp.md#local-development).
+Prerequisites: git, Node.js 26.15.1 (`nvm use` reads `.nvmrc`), Docker or Podman with Compose, free local ports 5432 (PostgreSQL), 1025 and 8025 (Mailpit), and optionally user-managed `portless` (`npm install -g portless`) for local HTTPS; without it use `pnpm dev:raw`. pnpm 12 is installed by the repository's verified installer below. Real answers need an [OpenRouter](https://openrouter.ai) API key; to try the app without one, use the local fake model in [local MCP development](./docs/mcp.md#local-development).
 
 ```sh
 git clone https://github.com/FlyCockpit/context.git
@@ -57,7 +57,7 @@ pnpm setup:app
 
 ## Installation
 
-For production use [the deployment guide](./docs/deploy.md). It covers PostgreSQL 18, the single Node.js 26.13.1 app image, private first signup, Dokploy Compose domain routing and the optional VPS loopback overlay with Caddy. Set `ADMIN_EMAILS` before first boot; the first signup also needs the one-time `[bootstrap]` token printed to the boot log. Keep one app replica.
+For production use [the deployment guide](./docs/deploy.md). It covers PostgreSQL 18, the single Node.js 26.15.1 app image, private first signup, Dokploy Compose domain routing and the optional VPS loopback overlay with Caddy. Set `ADMIN_EMAILS` before first boot; the first signup also needs the one-time `[bootstrap]` token printed to the boot log. Keep one app replica.
 
 ## Configuration
 

@@ -16,7 +16,7 @@ Before handing back code run `pnpm verify:fast`; full `pnpm verify` runs in CI/r
 
 ## Stack and project structure
 
-React 19, TanStack Router/Query/Form, oRPC, Hono, Prisma Migrate, Better-Auth, PostgreSQL 18, Tailwind v4/shadcn, i18n, Vite PWA, Turborepo and pnpm 12 on Node.js 26.13.1. Scope: `@cockpit-context/*`.
+React 19, TanStack Router/Query/Form, oRPC, Hono, Prisma Migrate, Better-Auth, PostgreSQL 18, Tailwind v4/shadcn, i18n, Vite PWA, Turborepo and pnpm 12 on Node.js 26.15.1. Scope: `@cockpit-context/*`.
 
 | Path | Responsibility |
 |---|---|

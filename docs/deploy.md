@@ -2,7 +2,7 @@
 
 ## Topology and prerequisites
 
-Use Docker Compose on a Linux host: one Node.js 26.13.1 app container and PostgreSQL 18 (the pinned image is 18.6). There is no Redis or standalone job worker. Run exactly one app replica and use stop-first replacement; in-process event delivery, rate limiters and concurrency are not distributed. See [hosting](./hosting.md).
+Use Docker Compose on a Linux host: one Node.js 26.15.1 app container and PostgreSQL 18 (the pinned image is 18.6). There is no Redis or standalone job worker. Run exactly one app replica and use stop-first replacement; in-process event delivery, rate limiters and concurrency are not distributed. See [hosting](./hosting.md).
 
 `compose.yaml` publishes no ports. PostgreSQL lives only on the project-private internal network with alias `cockpit-context-postgres`. App port 3000 is for the reverse proxy. PostgreSQL 18 mounts its parent `/var/lib/postgresql`, with PGDATA `/var/lib/postgresql/18/docker`. `/data` has a persistent volume. Backup storage is opt-in.
 

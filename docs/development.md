@@ -1,6 +1,6 @@
 # Development conventions
 
-Use Node.js 26.13.1 and repository-pinned pnpm 12. Install pnpm with the SHA-512-verifying installer; Node 26 does not supply Corepack. Install Docker/Podman and user-managed `portless` for local HTTPS.
+Use Node.js 26.15.1 and repository-pinned pnpm 12. Install pnpm with the SHA-512-verifying installer; Node 26 does not supply Corepack. Install Docker/Podman and user-managed `portless` for local HTTPS.
 
 ```sh
 node scripts/install-pnpm.mjs package.json "$HOME/.local/bin" "$HOME/.local/share/cockpit-context"

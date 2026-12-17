@@ -301,7 +301,7 @@ test("the dry-run image build matches the release build except for where the ima
 
 test("trivyignore entries cover both amd64 and arm64 TypeScript 7.0.2 tsc binaries", () => {
   const entries = trivyIgnore.split(/^\s*- id: /m).slice(1);
-  assert.equal(entries.length, 15);
+  assert.equal(entries.length, 20);
   const x64Path =
     '"app/node_modules/.pnpm/@typescript+typescript-linux-x64@7.0.2/node_modules/@typescript/typescript-linux-x64/lib/tsc"';
   const arm64Path =

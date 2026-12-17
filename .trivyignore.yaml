@@ -104,3 +104,33 @@ vulnerabilities:
       - "app/node_modules/.pnpm/@typescript+typescript-linux-arm64@7.0.2/node_modules/@typescript/typescript-linux-arm64/lib/tsc"
     expired_at: 2027-01-04
     statement: TypeScript 7.0.2 tsc language server, stdio only inside the Landlock sandbox with no TCP; remove on a stable TypeScript built with Go >= 1.27.3.
+  - id: CVE-2026-97044
+    paths:
+      - "app/node_modules/.pnpm/@typescript+typescript-linux-x64@7.0.2/node_modules/@typescript/typescript-linux-x64/lib/tsc"
+      - "app/node_modules/.pnpm/@typescript+typescript-linux-arm64@7.0.2/node_modules/@typescript/typescript-linux-arm64/lib/tsc"
+    expired_at: 2027-01-04
+    statement: TypeScript 7.0.2 tsc language server, stdio only inside the Landlock sandbox with no TCP; remove on a stable TypeScript built with Go >= 1.27.3.
+  - id: CVE-2026-97047
+    paths:
+      - "app/node_modules/.pnpm/@typescript+typescript-linux-x64@7.0.2/node_modules/@typescript/typescript-linux-x64/lib/tsc"
+      - "app/node_modules/.pnpm/@typescript+typescript-linux-arm64@7.0.2/node_modules/@typescript/typescript-linux-arm64/lib/tsc"
+    expired_at: 2027-01-04
+    statement: TypeScript 7.0.2 tsc language server, stdio only inside the Landlock sandbox with no TCP; remove on a stable TypeScript built with Go >= 1.27.3.
+  - id: CVE-2026-97048
+    paths:
+      - "app/node_modules/.pnpm/@typescript+typescript-linux-x64@7.0.2/node_modules/@typescript/typescript-linux-x64/lib/tsc"
+      - "app/node_modules/.pnpm/@typescript+typescript-linux-arm64@7.0.2/node_modules/@typescript/typescript-linux-arm64/lib/tsc"
+    expired_at: 2027-01-04
+    statement: TypeScript 7.0.2 tsc language server, stdio only inside the Landlock sandbox with no TCP; remove on a stable TypeScript built with Go >= 1.27.3.
+  - id: CVE-2026-97049
+    paths:
+      - "app/node_modules/.pnpm/@typescript+typescript-linux-x64@7.0.2/node_modules/@typescript/typescript-linux-x64/lib/tsc"
+      - "app/node_modules/.pnpm/@typescript+typescript-linux-arm64@7.0.2/node_modules/@typescript/typescript-linux-arm64/lib/tsc"
+    expired_at: 2027-01-04
+    statement: TypeScript 7.0.2 tsc language server, stdio only inside the Landlock sandbox with no TCP; remove on a stable TypeScript built with Go >= 1.27.3.
+  - id: CVE-2026-97053
+    paths:
+      - "app/node_modules/.pnpm/@typescript+typescript-linux-x64@7.0.2/node_modules/@typescript/typescript-linux-x64/lib/tsc"
+      - "app/node_modules/.pnpm/@typescript+typescript-linux-arm64@7.0.2/node_modules/@typescript/typescript-linux-arm64/lib/tsc"
+    expired_at: 2027-01-04
+    statement: TypeScript 7.0.2 tsc language server, stdio only inside the Landlock sandbox with no TCP; remove on a stable TypeScript built with Go >= 1.27.3.

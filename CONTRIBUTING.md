@@ -8,7 +8,7 @@ Cockpit Context is MIT licensed (see [LICENSE](./LICENSE)). By submitting a cont
 
 ## Setup and checks
 
-Use Node.js 26.13.1 and the pinned pnpm 12 installer. Follow [development setup](./docs/development.md) and [AGENTS.md](./AGENTS.md). Use disposable development credentials and local services. Unit tests mock database and import-time IO; never point tests at a real shared database.
+Use Node.js 26.15.1 and the pinned pnpm 12 installer. Follow [development setup](./docs/development.md) and [AGENTS.md](./AGENTS.md). Use disposable development credentials and local services. Unit tests mock database and import-time IO; never point tests at a real shared database.
 
 Keep changes focused and explain the problem, resulting behavior and checks run. Run `pnpm verify:fast` before handing back a change; full `pnpm verify` runs in CI/release. If a required check cannot run, say why and provide the relevant output with secrets/private content removed. Do not bypass hooks or weaken checks.
 
