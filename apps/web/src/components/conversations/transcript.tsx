@@ -370,7 +370,7 @@ function ToolCallRowView({ call, helpers }: { call: ToolCallView; helpers?: Call
               <CodeSnippet
                 code={prettyArgs(call)}
                 copyLabel={t("common:actions.copy")}
-                preClassName="max-h-40 overflow-x-auto overflow-y-auto overscroll-contain whitespace-pre-wrap break-words"
+                preClassName="max-h-40 overflow-x-auto overflow-y-auto whitespace-pre-wrap break-words"
               />
             </div>
           ) : null}
@@ -382,7 +382,7 @@ function ToolCallRowView({ call, helpers }: { call: ToolCallView; helpers?: Call
               <CodeSnippet
                 code={readableToolOutput(call.output)}
                 copyLabel={t("common:actions.copy")}
-                preClassName="max-h-72 overflow-x-auto overflow-y-auto overscroll-contain whitespace-pre-wrap break-words"
+                preClassName="max-h-72 overflow-x-auto overflow-y-auto whitespace-pre-wrap break-words"
               />
             </div>
           ) : (

@@ -1536,8 +1536,9 @@ report "Hand-rolled htmlFor={field.name} on a form field — use TextField/Texta
 #      (scripts/lib/agent-rules-allowlist.json).
 #   3. sitemap.md must list every PUBLIC_PATHS entry from apps/server/src/seo.ts.
 #   4. docs/ui.md § Shell rules: G8 (no scrollbar gutter on a <main> page
-#      scroller, no site <footer> in a route file) and G9 (no literal colour or
-#      prefers-color-scheme query outside the token file), from
+#      scroller, no site <footer> in a route file), G9 (no literal colour or
+#      prefers-color-scheme query outside the token file) and G11 (no vertical
+#      overscroll containment on a scroll box inside a scrolling page), from
 #      scripts/check-web-conventions.ts.
 AGENT_RULES_ALLOWLIST="scripts/lib/agent-rules-allowlist.json"
 require_file "$AGENT_RULES_ALLOWLIST"
