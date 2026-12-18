@@ -367,26 +367,7 @@ function appSecurityErrors(file: string, app: string[]): string[] {
 }
 
 const NODE_IMAGE =
-  "node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc";
-/**
- * Node.js patch overlay (Dockerfile and Dockerfile.dev `node-dist` stage): the
- * official tarball, SHA-256 verified, replaces the base image's Node until the
- * matching upstream image is published. Both images must carry the same pin.
- */
-const NODE_OVERLAY = [
-  "ARG NODE_PATCH_VERSION=26.15.1",
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: literal Dockerfile ENV syntax
-  "ENV NODE_VERSION=${NODE_PATCH_VERSION}",
-  "ARG NODE_SHA256_X64=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae",
-  "ARG NODE_SHA256_ARM64=47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420",
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: literal shell command in Dockerfile
-  'echo "${NODE_SHA256}  /tmp/${tarball}" | sha256sum -c -',
-  "COPY --from=node-dist /out/ /usr/local/",
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: literal shell assertion in Dockerfile
-  'RUN test "$(node -v)" = "v${NODE_PATCH_VERSION}" && test "${NODE_VERSION}" = "${NODE_PATCH_VERSION}"',
-];
-/** Download tools the overlay stage needs; never part of the runtime base. */
-const NODE_OVERLAY_TOOLS = ["curl", "xz-utils"];
+  "node:26.15.1-trixie-slim@sha256:4c639e467eb49f2898bf18c790355d70dbc50d4b179af2370e202e30e57d96bf";
 const PG_IMAGE =
   "postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42";
 const MAIL_IMAGE =
@@ -437,19 +418,7 @@ function imageErrors(file: string, text: string, dev = false): string[] {
   )
     found.push(`${file}: missing SHA-512 verified pnpm bootstrap.`);
   if (!/^ENV SERVER_PORT=3000$/m.test(instructions)) found.push(`${file}: pin SERVER_PORT=3000.`);
-  for (const pin of NODE_OVERLAY)
-    if (!instructions.includes(pin))
-      found.push(`${file}: missing the verified Node.js overlay line \`${pin}\`.`);
-  if (lines.some((line) => /^ARG NODE_VERSION=/.test(line)))
-    found.push(
-      `${file}: do not use ARG NODE_VERSION (shadowed by base image ENV NODE_VERSION); use \`${NODE_OVERLAY[0]}\`.`,
-    );
-  if (lines.some((line) => /^ARG NODE_PATCH_VERSION=/.test(line) && line !== NODE_OVERLAY[0]))
-    found.push(`${file}: every ARG NODE_PATCH_VERSION must be \`${NODE_OVERLAY[0]}\`.`);
   if (dev) return found;
-  for (const name of NODE_OVERLAY_TOOLS)
-    if (aptPackages(text, "base").has(name))
-      found.push(`${file} (base): ${name} belongs to the node-dist stage, not the runtime base.`);
   found.push(...runtimeToolErrors(file, text));
   const runner = stageLines(text, "runner").join("\n");
   if (!/^ARG PG_MAJOR=18$/m.test(instructions)) found.push(`${file}: PG_MAJOR must be 18.`);
@@ -717,11 +686,6 @@ if (process.argv.includes("--self-test")) {
     ["  tini \\\n", ""],
     ['ARG TURBO_TEAM=""', 'ARG TURBO_TOKEN=""\nARG TURBO_TEAM=""'],
     ["--mount=type=secret,id=turbo_token,required=false \\", "\\"],
-    ["ARG NODE_PATCH_VERSION=26.15.1", "ARG NODE_PATCH_VERSION=26.13.1"],
-    ["ARG NODE_PATCH_VERSION=26.15.1", "ARG NODE_VERSION=26.15.1"],
-    ["382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae", "0".repeat(64)],
-    ["COPY --from=node-dist /out/ /usr/local/", ""],
-    ["  ripgrep \\\n", "  ripgrep \\\n  curl \\\n"],
   ]) {
     if (imageErrors("fixture", text.replace(before!, after!)).length === 0)
       throw new Error(`Mutation escaped: ${before}`);

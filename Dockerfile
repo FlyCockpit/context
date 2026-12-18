@@ -1,41 +1,4 @@
-FROM node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS node-upstream
-
-# --- Node.js patch overlay ---
-# node:26.15.1-trixie-slim is not published yet, so the pinned 26.13.1 image
-# gets the official v26.15.1 binary tarball (CVE-2026-143945), verified against
-# its SHA-256 before extraction. curl and xz-utils stay in this stage; only the
-# extracted tree reaches base. Remove this stage (and the COPY in base) once the
-# upstream node:26.15.1 image is pinned above. Dockerfile.dev mirrors it.
-FROM node-upstream AS node-dist
-ARG TARGETARCH
-ARG NODE_PATCH_VERSION=26.15.1
-ARG NODE_SHA256_X64=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae
-ARG NODE_SHA256_ARM64=47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420
-RUN set -eu \
-  && case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
-    amd64) NODE_ARCH=x64; NODE_SHA256="${NODE_SHA256_X64}" ;; \
-    arm64) NODE_ARCH=arm64; NODE_SHA256="${NODE_SHA256_ARM64}" ;; \
-    *) echo "unsupported architecture: ${TARGETARCH:-unknown}" >&2; exit 1 ;; \
-  esac \
-  && apt-get update -y \
-  && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
-  && rm -rf /var/lib/apt/lists/* \
-  && tarball="node-v${NODE_PATCH_VERSION}-linux-${NODE_ARCH}.tar.xz" \
-  && curl -fsSLo "/tmp/${tarball}" "https://nodejs.org/dist/v${NODE_PATCH_VERSION}/${tarball}" \
-  && echo "${NODE_SHA256}  /tmp/${tarball}" | sha256sum -c - \
-  && mkdir -p /out \
-  && tar -xJf "/tmp/${tarball}" -C /out --strip-components=1 --no-same-owner \
-  && rm -f "/tmp/${tarball}" /out/CHANGELOG.md /out/LICENSE /out/README.md \
-  && test "$(/out/bin/node -v)" = "v${NODE_PATCH_VERSION}"
-
-FROM node-upstream AS base
-
-# Replace the image's Node.js (and its bundled npm) with the verified overlay.
-ARG NODE_PATCH_VERSION=26.15.1
-ENV NODE_VERSION=${NODE_PATCH_VERSION}
-RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/include/node
-COPY --from=node-dist /out/ /usr/local/
-RUN test "$(node -v)" = "v${NODE_PATCH_VERSION}" && test "${NODE_VERSION}" = "${NODE_PATCH_VERSION}"
+FROM node:26.15.1-trixie-slim@sha256:4c639e467eb49f2898bf18c790355d70dbc50d4b179af2370e202e30e57d96bf AS base
 
 # PGDG supplies the matching PostgreSQL 18 clients; Debian trixie supplies
 # git >=2.37, SSH, ripgrep and tini. Upgrade base OS packages on cache refresh.

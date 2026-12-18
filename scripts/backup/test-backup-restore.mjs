@@ -12,7 +12,7 @@
  * (below), so a parallel run needs its own BACKUP_TEST_PG_PORT too.
  *
  * pg_dump/pg_restore/psql are not assumed on the host: the scripts run inside
- * a throwaway "tools" image (postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42 + the node binary from node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc),
+ * a throwaway "tools" image (postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42 + the node binary from node:26.15.1-trixie-slim@sha256:4c639e467eb49f2898bf18c790355d70dbc50d4b179af2370e202e30e57d96bf),
  * mirroring the app image (node + postgresql-client-18), on a private Docker
  * network. The server is also published on 127.0.0.1:55432 for debugging.
  */
@@ -203,7 +203,7 @@ async function stepAsync(name, fn) {
 
 function setup() {
   docker(["build", "-q", "-t", TOOLS_IMAGE, "-"], {
-    input: `FROM node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS node
+    input: `FROM node:26.15.1-trixie-slim@sha256:4c639e467eb49f2898bf18c790355d70dbc50d4b179af2370e202e30e57d96bf AS node
 FROM postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /lib/x86_64-linux-gnu/libatomic.so.1 /usr/local/lib/libatomic.so.1
