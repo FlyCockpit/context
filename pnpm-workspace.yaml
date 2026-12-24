@@ -91,7 +91,7 @@ allowBuilds:
 # Bump shared versions HERE, not in individual package.json files.
 catalog:
   pg: ^8.23.1
-  "@babel/parser": 8.1.6
+  "@babel/parser": 8.1.7
   dotenv: ^18.0.10
   zod: ^4.6.7
   "@types/node": ^26.6.12
