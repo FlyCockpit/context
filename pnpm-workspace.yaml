@@ -91,14 +91,14 @@ allowBuilds:
 # Bump shared versions HERE, not in individual package.json files.
 catalog:
   pg: ^8.23.1
-  "@babel/parser": 8.1.7
+  "@babel/parser": 8.1.8
   dotenv: ^18.0.10
   zod: ^4.6.7
   "@types/node": ^26.6.12
   hono: 4.13.24
-  "@orpc/server": ^1.17.3
-  "@orpc/openapi": ^1.17.3
-  "@orpc/zod": ^1.17.3
+  "@orpc/server": ^1.17.4
+  "@orpc/openapi": ^1.17.4
+  "@orpc/zod": ^1.17.4
   # Exact pins: the 1.7.x family must stay aligned so @better-auth/core and
   # plugin types resolve to a single copy. Bump the whole family together.
   better-auth: 1.7.30
@@ -107,8 +107,8 @@ catalog:
   "@better-auth/cimd": 1.7.30
   # MCP SDK v2 (server transport), matching ws-model-proxy. Exact pin: the
   # handler/auth-adapter API surface is versioned with the protocol.
-  "@modelcontextprotocol/server": 2.4.0
-  lucide-react: 1.89.0
+  "@modelcontextprotocol/server": 2.5.0
+  lucide-react: 1.94.0
   next-themes: ^0.4.6
   # Web/UI React.
   react: ^19.3.1
@@ -120,9 +120,9 @@ catalog:
   # Keep the Prisma CLI in lockstep with @prisma/client above — they must match.
   # Consumed by packages/db via `catalog:`.
   prisma: ^7.10.1
-  "@orpc/client": ^1.17.3
-  "@orpc/tanstack-query": ^1.17.3
-  "@types/react": ^19.3.0
+  "@orpc/client": ^1.17.4
+  "@orpc/tanstack-query": ^1.17.4
+  "@types/react": ^19.3.4
   "@types/react-dom": ^19.3.0
   tailwindcss: 4.3.5
   # TypeScript 7 is also the shipped TS/JS language server (`tsc --lsp`), and
@@ -132,12 +132,12 @@ catalog:
   # and re-run `pnpm run lsp:smoke`.
   typescript: ^7.0.2
   pyright: 1.1.414
-  vite: ^8.4.2
+  vite: ^8.4.4
   "@vitejs/plugin-react": 6.3.1
-  postcss: ^8.5.32
-  "@tanstack/ai": 1.2.0
-  "@tanstack/ai-anthropic": 1.1.1
-  "@tanstack/ai-openrouter": 1.1.2
+  postcss: ^8.5.35
+  "@tanstack/ai": 1.15.0
+  "@tanstack/ai-anthropic": 1.4.1
+  "@tanstack/ai-openrouter": 1.4.0
   "@tanstack/react-form": ^1.33.5
   "@tanstack/react-query": 5.108.7
   "@tanstack/react-query-devtools": 5.108.7
@@ -145,19 +145,19 @@ catalog:
   "@tanstack/react-router-devtools": ^1.167.5
   "@tanstack/react-router-ssr-query": ^1.167.3
   "@tanstack/react-start": ^1.170.1
-  tsx: ^4.23.15
+  tsx: ^4.23.16
   vitest: 5.1.2
   vitest-mock-extended: ^6.0.0
-  rate-limiter-flexible: 11.7.1
-  nodemailer: 10.6.6 # GHSA-8c8m-p3m8-cjg8 / GHSA-m943-m63m-w62w / GHSA-85x2-q946-cp5h (address parser)
+  rate-limiter-flexible: 11.8.0
+  nodemailer: 10.6.7 # GHSA-8c8m-p3m8-cjg8 / GHSA-m943-m63m-w62w / GHSA-85x2-q946-cp5h (address parser)
   "@types/nodemailer": ^8.0.2
-  tsdown: 0.23.9
-  "@aws-sdk/client-s3": 3.1189.0
-  i18next: 27.2.11
+  tsdown: 0.23.10
+  "@aws-sdk/client-s3": 3.1192.0
+  i18next: 27.2.13
   react-i18next: 18.0.3
   i18next-browser-languagedetector: 8.3.1
-  openai: 7.72.0
-  "@anthropic-ai/sdk": 1.19.0
+  openai: 7.77.0
+  "@anthropic-ai/sdk": 1.22.0
   "qrcode.react": ^4.2.0
   "@fontsource-variable/roboto": ^5.3.1
   "tailwind-merge": ^3.7.3
