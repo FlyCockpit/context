@@ -123,8 +123,11 @@ model Verification {
   // packages/auth password-reset-links, and the post-password-change cleanup
   // (`{ value, identifier: { in: [...] } }`) in password-sign-in-fence.
   // `identifier` alone is unselective for this traffic, so those scans hit
-  // every verification row.
-  @@index([value])
+  // every verification row. Hash (not B-tree) because `@better-auth/oauth-provider`
+  // stores unbounded OAuth authorization-code JSON (including `query`/`state`)
+  // in `verification.value`, which can exceed PostgreSQL's ~2704-byte B-tree
+  // entry limit.
+  @@index([value], type: Hash)
   @@map("verification")
 }
 

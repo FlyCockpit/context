@@ -9,7 +9,7 @@ DO $cockpit_context$ BEGIN PERFORM set_config('cockpit_context.history', coalesc
 CREATE INDEX "session_impersonatedBy_idx" ON "session"("impersonatedBy");
 
 -- CreateIndex
-CREATE INDEX "verification_value_idx" ON "verification"("value");
+CREATE INDEX "verification_value_idx" ON "verification" USING HASH ("value");
 
 -- cockpit_context:commit-marker (lets the runner prove this transaction committed; keep it last)
 DO $cockpit_context$ DECLARE history text := current_setting('cockpit_context.history', true); BEGIN IF history <> '' THEN EXECUTE format('UPDATE %s SET "logs" = %L WHERE "id" = (SELECT "id" FROM %s WHERE "finished_at" IS NULL AND "rolled_back_at" IS NULL ORDER BY "started_at" DESC LIMIT 1)', history::oid::regclass, 'cockpit_context:committed', history::oid::regclass); END IF; END $cockpit_context$;
