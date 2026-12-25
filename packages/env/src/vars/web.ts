@@ -17,4 +17,8 @@ export const webVars = {
   VITE_SERVER_URL: originUrl("VITE_SERVER_URL").optional(),
   VITE_DEV_PORT: z.coerce.number().int().min(1).max(65_535).optional(),
   VITE_DEV_SERVER_URL: originUrl("VITE_DEV_SERVER_URL").optional(),
+  // Opt-in developer tools (TanStack Router/React Query devtools panels) in the
+  // dev server. Only ever consulted behind `import.meta.env.DEV`, so a
+  // production bundle has no devtools code to reach.
+  VITE_DEVTOOLS: z.enum(["0", "1"]).optional(),
 };

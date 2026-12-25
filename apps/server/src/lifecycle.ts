@@ -58,7 +58,8 @@ function drainHttpServer(server: DrainableServer): Promise<HttpDrainOutcome> {
 /**
  * The HTTP host owns signals before dependency startup or the first job.
  *
- * Startup: Postgres answers → the instance heartbeat starts → the in-process
+ * Startup: Postgres answers → pre-listen hooks (DB reads/writes that must wait
+ * for the dependency) → the instance heartbeat starts → the in-process
  * job runner starts (it recovers orphaned `running` rows first) → the HTTP
  * listener opens and marks the instance ready. Shutdown: /ready
  * flips to 503 at once, the runner stops claiming and drains while HTTP drains,
@@ -77,6 +78,7 @@ export function createServerLifecycle() {
   let closing: Promise<void> | undefined;
   let claimed = false;
   let exitCode = 0;
+  const beforeListenHooks: Array<() => Promise<void> | void> = [];
   const shutdownHooks: Array<() => Promise<void> | void> = [];
   const postHttpDrains: Array<(budgetMs: number) => Promise<void>> = [];
   const activeRequests = new Set<Promise<void>>();
@@ -242,6 +244,14 @@ export function createServerLifecycle() {
     process.exit(1);
   });
   return {
+    beforeListen(hook: () => Promise<void> | void) {
+      if (claimed || startup.signal.aborted) {
+        throw new Error(
+          "Cannot register a before-listen hook after startup has begun or been cancelled.",
+        );
+      }
+      beforeListenHooks.push(hook);
+    },
     addPostHttpDrain(drain: (budgetMs: number) => Promise<void>) {
       if (startup.signal.aborted) throw new Error("Server startup cancelled.");
       postHttpDrains.push(drain);
@@ -273,6 +283,10 @@ export function createServerLifecycle() {
       try {
         await waitForDependency("Postgres", () => prisma.$queryRaw`SELECT 1`);
         requireRunning();
+        for (const hook of beforeListenHooks) {
+          await hook();
+          requireRunning();
+        }
         heartbeat = startInstanceHeartbeat({ role: "server" });
         starting = startBackgroundJobs();
         jobs = await starting;

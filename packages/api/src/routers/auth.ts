@@ -61,6 +61,43 @@ export function verifyEmailTransportBudgetKey(clientIp: string | undefined): str
   return "ip:unknown";
 }
 
+/**
+ * `verifyTransport()` opens a real SMTP connection, so consecutive login
+ * preflights must not each pay for one. Cache the probe for a short TTL —
+ * including a `false` result, which is exactly the "SMTP is down" case worth
+ * shielding the relay from — and collapse simultaneous callers onto one shared
+ * in-flight promise (single flight) so a burst of logins opens one handshake,
+ * not one per caller. Cockpit Context runs exactly one replica, so an
+ * in-process cache is complete.
+ */
+const VERIFY_TRANSPORT_CACHE_TTL_MS = 60_000;
+
+let verifyTransportCache: { value: boolean; expiresAt: number } | null = null;
+let verifyTransportInFlight: Promise<boolean> | null = null;
+
+/** Drop the cached probe — test setup only (mirrors invalidateSignupAvailabilityCache). */
+export function resetVerifyTransportCacheForTests(): void {
+  verifyTransportCache = null;
+  verifyTransportInFlight = null;
+}
+
+async function verifyTransportCached(): Promise<boolean> {
+  const now = Date.now();
+  if (verifyTransportCache && verifyTransportCache.expiresAt > now) {
+    return verifyTransportCache.value;
+  }
+  verifyTransportInFlight ??= (async () => {
+    try {
+      const ok = await verifyTransport();
+      verifyTransportCache = { value: ok, expiresAt: Date.now() + VERIFY_TRANSPORT_CACHE_TTL_MS };
+      return ok;
+    } finally {
+      verifyTransportInFlight = null;
+    }
+  })();
+  return verifyTransportInFlight;
+}
+
 export const authRouter = {
   /**
    * Whether the signed-in user may change a password-bearing credential.
@@ -91,16 +128,21 @@ export const authRouter = {
    * when SMTP is unreachable.
    *
    * Public: the caller is mid-2FA (password verified, but no full session yet),
-   * so a protected procedure can't be used. Each call makes the server open a
-   * real SMTP connection against the app's OWN configured host — and tells an
-   * anonymous caller whether email is configured — so it carries its own
-   * procedure budget (see {@link consumeVerifyEmailTransportBudget}) rather
-   * than relying on the shared `/rpc` limiter. Returns `{ ok }` rather than
-   * throwing so the client can branch cleanly.
+   * so a protected procedure can't be used. The probe opens a real SMTP
+   * connection against the app's OWN configured host — and tells an anonymous
+   * caller whether email is configured — so it carries its own procedure
+   * budget (see {@link consumeVerifyEmailTransportBudget}) rather than
+   * relying on the shared `/rpc` limiter, and its result is single-flight
+   * cached for 60 s (see {@link verifyTransportCached}) so concurrent logins
+   * share one handshake. Returns `{ ok }` rather than throwing so the client
+   * can branch cleanly.
    */
   verifyEmailTransport: publicProcedure.handler(async ({ context }) => {
+    // The budget is charged before the cache is consulted: a cache hit must
+    // still cost a point, or the TTL would hand anonymous callers a free
+    // probing window the budget exists to close.
     await consumeVerifyEmailTransportBudget(verifyEmailTransportBudgetKey(context.clientIp));
-    return { ok: await verifyTransport() };
+    return { ok: await verifyTransportCached() };
   }),
   /**
    * Persist the signed-in user's preferred UI locale. Called silently from

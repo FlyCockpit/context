@@ -263,17 +263,28 @@ function Disable2FASection() {
   const [showConfirm, setShowConfirm] = useState(false);
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
   const { t } = useTranslation(["settings", "auth", "common"]);
 
   const handleDisable = async () => {
     setIsLoading(true);
+    setPasswordError(null);
     try {
       const result = await authClient.twoFactor.disable({
         password,
       });
       if (result.error) {
         console.error("[settings.security.twoFactor.disable]", result.error);
-        toast.error(t("settings:security.couldNotDisable"));
+        if (result.error.code === "INVALID_PASSWORD") {
+          // About the password, so it goes under that field.
+          setPasswordError(t("settings:security.currentPasswordMismatch"));
+          return;
+        }
+        toast.error(
+          isRateLimit(result.error)
+            ? friendly(result.error, t("settings:security.couldNotDisable"))
+            : t("settings:security.couldNotDisable"),
+        );
         return;
       }
       toast.success(t("settings:security.disabledSuccess"));
@@ -304,11 +315,22 @@ function Disable2FASection() {
           type="password"
           autoComplete="current-password"
           value={password}
-          onChange={(e) => setPassword(e.target.value)}
+          aria-invalid={passwordError ? true : undefined}
+          aria-describedby={passwordError ? "disable-password-error" : undefined}
+          onChange={(e) => {
+            setPassword(e.target.value);
+            // A rejection is about the value typed; editing it retracts it.
+            if (passwordError) setPasswordError(null);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") handleDisable();
           }}
         />
+        {passwordError && (
+          <p id="disable-password-error" role="alert" className="text-sm text-destructive">
+            {passwordError}
+          </p>
+        )}
       </div>
       <div className="flex gap-2">
         <Button
@@ -319,7 +341,15 @@ function Disable2FASection() {
         >
           {isLoading ? t("settings:security.disabling") : t("settings:security.disable")}
         </Button>
-        <Button className="min-h-[44px]" variant="ghost" onClick={() => setShowConfirm(false)}>
+        <Button
+          className="min-h-[44px]"
+          variant="ghost"
+          onClick={() => {
+            // Reopening starts from a clean password box: no stale refusal.
+            setShowConfirm(false);
+            setPasswordError(null);
+          }}
+        >
           {t("common:actions.cancel")}
         </Button>
       </div>

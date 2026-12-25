@@ -1494,6 +1494,21 @@ export const ENV_VARS: EnvVar[] = [
     source: "manual",
     example: "http://localhost:3000",
   },
+  {
+    key: "VITE_DEVTOOLS",
+    group: "web",
+    file: "web",
+    source: "manual",
+    choices: [
+      { value: "0", label: "Hide devtools panels" },
+      { value: "1", label: "Show devtools panels" },
+    ],
+    example: "1",
+    comment: [
+      "Show the TanStack Router/React Query devtools panels in the dev server",
+      "(default off — devtools load their own bundle, so they are opt-in).",
+    ],
+  },
 ];
 
 // ---------------------------------------------------------------------------

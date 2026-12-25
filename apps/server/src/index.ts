@@ -623,22 +623,24 @@ if (env.NODE_ENV === "production") {
 // periodically until an account exists (never after). Memory only (every
 // restart replaces it). A failed read must not stop the server: it only means
 // no token this boot, and the setup card then asks for a restart.
-try {
-  await issueBootstrapTokenIfNeeded({
-    adminEmailCount: ADMIN_EMAILS.size,
-    passwordSignupEnabled: !FORCE_SSO,
-    hasUsers: async () => (await prisma.user.findFirst({ select: { id: true } })) !== null,
-    log: (message) => console.log(message),
-    warn: (message) => console.warn(message),
-  });
-} catch (err) {
-  const errLabel = err instanceof Error ? err.name : "unknown error";
-  console.warn(
-    `[bootstrap] Could not check for existing accounts (${errLabel}); no bootstrap token this boot. Restart once the database is reachable.`,
-  );
-}
+lifecycle.beforeListen(async () => {
+  try {
+    await issueBootstrapTokenIfNeeded({
+      adminEmailCount: ADMIN_EMAILS.size,
+      passwordSignupEnabled: !FORCE_SSO,
+      hasUsers: async () => (await prisma.user.findFirst({ select: { id: true } })) !== null,
+      log: (message) => console.log(message),
+      warn: (message) => console.warn(message),
+    });
+  } catch (err) {
+    const errLabel = err instanceof Error ? err.name : "unknown error";
+    console.warn(
+      `[bootstrap] Could not check for existing accounts (${errLabel}); no bootstrap token this boot. Restart once the database is reachable.`,
+    );
+  }
 
-await syncPasswordPepper(prisma, passwordPepper);
+  await syncPasswordPepper(prisma, passwordPepper);
+});
 
 await lifecycle.start((onReady) =>
   serve(

@@ -1,3 +1,4 @@
+import { env } from "@cockpit-context/env/web";
 import { cn } from "@cockpit-context/ui/lib/utils";
 import { useQueryClient } from "@tanstack/react-query";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
@@ -68,7 +69,9 @@ function AppShellLayout() {
           </PullToRefresh>
         </AppShellFrame>
       </SessionUnconfirmed>
-      {import.meta.env.DEV && (
+      {/* Opt-in on top of DEV (VITE_DEVTOOLS=1): the panels ship their own
+          bundle, so a developer who never opens them should not pay for it. */}
+      {import.meta.env.DEV && env.VITE_DEVTOOLS === "1" && (
         <>
           <TanStackRouterDevtools position="bottom-left" />
           <ReactQueryDevtools position="bottom" buttonPosition="bottom-right" />

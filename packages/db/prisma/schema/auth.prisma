@@ -73,6 +73,12 @@ model Session {
   // Backs the daily expired-token sweep (`reap-expired-auth-tokens`), which
   // selects id pages by `expiresAt < now`. Matches Verification.
   @@index([expiresAt])
+  // Backs the admin mutations that revoke sessions an archived or demoted
+  // admin had impersonated (`session.deleteMany({ where: { impersonatedBy } })`
+  // in users.setRole / users.archive / users.remove) and the user-deletion
+  // sweep (`OR: [{ userId }, { impersonatedBy }]` in packages/api user-deletion).
+  // Nothing else indexes `impersonatedBy`, so each of those scanned the table.
+  @@index([impersonatedBy])
   @@map("session")
 }
 
@@ -111,6 +117,17 @@ model Verification {
 
   @@index([identifier])
   @@index([expiresAt])
+  // Backs the password-reset-link bookkeeping, which scopes every read and
+  // delete of a user's links by `value` (the owner id):
+  // `where: { value, identifier: { startsWith: reset-password: } }` in
+  // packages/auth password-reset-links, and the post-password-change cleanup
+  // (`{ value, identifier: { in: [...] } }`) in password-sign-in-fence.
+  // `identifier` alone is unselective for this traffic, so those scans hit
+  // every verification row. Hash (not B-tree) because `@better-auth/oauth-provider`
+  // stores unbounded OAuth authorization-code JSON (including `query`/`state`)
+  // in `verification.value`, which can exceed PostgreSQL's ~2704-byte B-tree
+  // entry limit.
+  @@index([value], type: Hash)
   @@map("verification")
 }
 

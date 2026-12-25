@@ -4,7 +4,12 @@ import type { MockInstance } from "vitest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Context } from "../context";
-import { authRouter, passwordCapabilities, verifyEmailTransportBudgetKey } from "./auth";
+import {
+  authRouter,
+  passwordCapabilities,
+  resetVerifyTransportCacheForTests,
+  verifyEmailTransportBudgetKey,
+} from "./auth";
 
 vi.mock("@cockpit-context/db", async () => {
   const { mockDeep } = await import("vitest-mock-extended");
@@ -97,6 +102,9 @@ describe("authRouter", () => {
     vi.clearAllMocks();
     budget.keys.length = 0;
     budget.errorQueue.length = 0;
+    // The verifyTransport cache is module state shared with the other tests in
+    // this file; without this reset one test's probe leaks into the next.
+    resetVerifyTransportCacheForTests();
   });
 
   describe("passwordCapabilities", () => {
@@ -248,6 +256,84 @@ describe("authRouter", () => {
         return true;
       });
       expect(verifyTransportMock).not.toHaveBeenCalled();
+    });
+
+    it("caches the probe for 60s — a second call within the TTL reuses it", async () => {
+      verifyTransportMock.mockResolvedValue(true);
+      const client = createRouterClient(authRouter, { context: buildContext(null, "10.0.0.1") });
+
+      expect(await client.verifyEmailTransport()).toEqual({ ok: true });
+      expect(await client.verifyEmailTransport()).toEqual({ ok: true });
+
+      expect(verifyTransportMock).toHaveBeenCalledOnce();
+      // The budget still charges per call — the cache never makes probing free.
+      expect(budget.keys).toEqual(["ip:10.0.0.1", "ip:10.0.0.1"]);
+    });
+
+    it("caches a false probe too, so an SMTP outage is not re-probed per login", async () => {
+      verifyTransportMock.mockResolvedValue(false);
+      const client = createRouterClient(authRouter, { context: buildContext(null, "10.0.0.2") });
+
+      expect(await client.verifyEmailTransport()).toEqual({ ok: false });
+      expect(await client.verifyEmailTransport()).toEqual({ ok: false });
+
+      expect(verifyTransportMock).toHaveBeenCalledOnce();
+    });
+
+    it("collapses concurrent callers onto one in-flight probe", async () => {
+      let releaseProbe: ((value: boolean) => void) | undefined;
+      verifyTransportMock.mockImplementation(
+        () =>
+          new Promise<boolean>((resolve) => {
+            releaseProbe = resolve;
+          }),
+      );
+      const client = createRouterClient(authRouter, { context: buildContext(null, "10.0.0.3") });
+
+      const first = client.verifyEmailTransport();
+      const second = client.verifyEmailTransport();
+      const third = client.verifyEmailTransport();
+      // The handler only reaches verifyTransport after its budget await, so
+      // give the in-flight probe a tick to start before releasing it.
+      await vi.waitFor(() => expect(verifyTransportMock).toHaveBeenCalledOnce());
+      releaseProbe?.(true);
+      expect(await Promise.all([first, second, third])).toEqual([
+        { ok: true },
+        { ok: true },
+        { ok: true },
+      ]);
+
+      expect(verifyTransportMock).toHaveBeenCalledOnce();
+      expect(budget.keys).toEqual(["ip:10.0.0.3", "ip:10.0.0.3", "ip:10.0.0.3"]);
+    });
+
+    it("re-probes once the 60s TTL has expired", async () => {
+      vi.useFakeTimers();
+      try {
+        verifyTransportMock.mockResolvedValue(true);
+        const client = createRouterClient(authRouter, { context: buildContext(null, "10.0.0.4") });
+
+        await client.verifyEmailTransport();
+        await vi.advanceTimersByTimeAsync(59_000);
+        await client.verifyEmailTransport();
+        expect(verifyTransportMock).toHaveBeenCalledOnce();
+
+        await vi.advanceTimersByTimeAsync(1_001);
+        await client.verifyEmailTransport();
+        expect(verifyTransportMock).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not cache a probe that threw — the next call tries SMTP again", async () => {
+      verifyTransportMock.mockRejectedValueOnce(new Error("smtp timeout"));
+      verifyTransportMock.mockResolvedValueOnce(true);
+      const client = createRouterClient(authRouter, { context: buildContext(null, "10.0.0.5") });
+
+      await expect(client.verifyEmailTransport()).rejects.toThrow("smtp timeout");
+      expect(await client.verifyEmailTransport()).toEqual({ ok: true });
+      expect(verifyTransportMock).toHaveBeenCalledTimes(2);
     });
   });
 
