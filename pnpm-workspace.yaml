@@ -64,6 +64,9 @@ overrides:
   # @prisma/dev > foreground-child, execa (shadcn) and others. Bounded
   # to 7.x. Drop once every dependent resolves cross-spawn >=7.1.2 on its own.
   "cross-spawn@>=7.0.0 <7.1.0": ">=7.1.2 <8"
+  # GHSA-f763-mv98-7rv9 (CVE-2026-139877): mysql2 <=3.24.6 allows SQL injection
+  # under NO_BACKSLASH_ESCAPES, fixed in 3.25.0. Reached via prisma. Bounded to 3.x.
+  "mysql2@<3.25.0": ">=3.25.0 <4"
 blockExoticSubdeps: true
 dangerouslyAllowAllBuilds: false
 savePrefix: ""
