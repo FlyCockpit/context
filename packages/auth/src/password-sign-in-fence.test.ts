@@ -27,9 +27,16 @@ vi.mock("@cockpit-context/db", () => {
       if (condition === null || typeof condition !== "object" || condition instanceof Date) {
         return value === condition;
       }
-      const c = condition as { in?: unknown[]; startsWith?: string; not?: unknown; gt?: Date };
+      const c = condition as {
+        in?: unknown[];
+        startsWith?: string;
+        not?: unknown;
+        gt?: Date;
+        lte?: Date;
+      };
       if (c.in) return c.in.includes(value);
       if (c.gt) return value instanceof Date && value > c.gt;
+      if (c.lte) return value instanceof Date && value <= c.lte;
       if (c.startsWith !== undefined) return String(value).startsWith(c.startsWith);
       if ("not" in c) return value !== c.not;
       throw new Error(`unsupported condition on ${field}`);
@@ -752,6 +759,29 @@ describe("password change vs password reset (real Better-Auth handler)", {
     expect(sessionsOf()).toHaveLength(2);
     expect(await passwordWorks(OLD_PASSWORD)).toBe(false);
     expect(await passwordWorks(ATTACKER_PASSWORD)).toBe(true);
+  });
+
+  it("a change that keeps other devices still deletes reset links minted before it", async () => {
+    // A reset link the user requested before changing the password.
+    tables.db.verification?.push({
+      id: "v-stale",
+      identifier: "reset-password:stale-token",
+      value: USER,
+      expiresAt: new Date(Date.now() + 3_600_000),
+      createdAt: new Date(Date.now() - 5_000),
+      updatedAt: new Date(Date.now() - 5_000),
+    });
+    await signedIn();
+    const cookie = await signedIn();
+    const res = await change(cookie);
+    expect(res.status).toBe(200);
+    // The change kept other sessions, so no session/credential sweep ran —
+    // but the stale reset link is gone, so it cannot retake the account.
+    expect(sessionsOf()).toHaveLength(2);
+    expect(await passwordWorks(ATTACKER_PASSWORD)).toBe(true);
+    expect(
+      tables.db.verification?.some((row) => row.identifier === "reset-password:stale-token"),
+    ).toBe(false);
   });
 
   it("a reset that arrives while a change verifies the old password waits, then wins", async () => {

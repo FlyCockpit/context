@@ -10,6 +10,7 @@ vi.mock("@cockpit-context/db", () => ({ default: db }));
 
 const {
   passwordWriteLockHeld,
+  passwordWriteLockAcquiredAt,
   isResetPasswordWrite,
   serializePasswordWrite,
   withPasswordWriteLock,
@@ -132,5 +133,141 @@ describe("password writes", () => {
     await failed;
     await expect(queued).resolves.toBe("second");
     expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("stamps acquiredAt when the lock is granted, not while queued", async () => {
+    vi.useFakeTimers({ now: new Date("2026-01-01T00:00:00.000Z"), toFake: ["Date"] });
+    try {
+      const firstEntered = Promise.withResolvers<void>();
+      const releaseFirst = Promise.withResolvers<void>();
+      const secondQueued = Promise.withResolvers<void>();
+      let firstAcquired: Date | undefined;
+      let secondAcquired: Date | undefined;
+      const enqueuedAt = new Date("2026-01-01T00:00:05.000Z");
+      const releasedAt = new Date("2026-01-01T00:00:10.000Z");
+      const grantedAt = new Date("2026-01-01T00:00:12.000Z");
+      db.session.findFirst.mockResolvedValueOnce({ id: "s" }).mockImplementationOnce(async () => {
+        vi.setSystemTime(grantedAt);
+        return { id: "s" };
+      });
+
+      // Occupy the write lock, then queue a change behind it.
+      const first = withPasswordWriteLock(
+        "/change-password",
+        post("/change-password", {}),
+        async () => {
+          firstAcquired = passwordWriteLockAcquiredAt();
+          firstEntered.resolve();
+          await releaseFirst.promise;
+          return new Response();
+        },
+        { getSession: async () => ({ user: { id: "u" }, session: { id: "s" } }) },
+      );
+      await firstEntered.promise;
+      expect(firstAcquired?.toISOString()).toBe("2026-01-01T00:00:00.000Z");
+
+      vi.setSystemTime(enqueuedAt);
+      const queued = withPasswordWriteLock(
+        "/change-password",
+        post("/change-password", {}),
+        async () => {
+          secondAcquired = passwordWriteLockAcquiredAt();
+          expect(passwordWriteLockHeld()).toBe(true);
+          return new Response();
+        },
+        {
+          getSession: async () => {
+            secondQueued.resolve();
+            return { user: { id: "u" }, session: { id: "s" } };
+          },
+        },
+      );
+      await secondQueued.promise;
+      await Promise.resolve();
+      expect(secondAcquired).toBeUndefined();
+      expect(passwordWriteLockAcquiredAt()).toBeUndefined();
+
+      vi.setSystemTime(releasedAt);
+      releaseFirst.resolve();
+      await first;
+      await queued;
+      expect(secondAcquired).toEqual(grantedAt);
+      expect(secondAcquired!.getTime()).toBeGreaterThan(enqueuedAt.getTime());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps acquiredAt readable after the write settled and released, even when run failed", async () => {
+    vi.useFakeTimers({ now: new Date("2026-01-01T00:00:00.000Z"), toFake: ["Date"] });
+    try {
+      db.session.findFirst.mockResolvedValue({ id: "s" });
+      // A continuation created inside the lock, gated on a barrier resolved only
+      // AFTER withPasswordWriteLock settles and releases the lock: it must still
+      // read the captured grant time while observing the lock as released.
+      const afterSettled = Promise.withResolvers<void>();
+      let late: Promise<{ held: boolean; acquiredAt: Date | undefined }> = Promise.resolve({
+        held: false,
+        acquiredAt: undefined,
+      });
+      let heldAtGrant: Date | undefined;
+      const failing = withPasswordWriteLock(
+        "/change-password",
+        post("/change-password", {}),
+        async () => {
+          heldAtGrant = passwordWriteLockAcquiredAt();
+          late = afterSettled.promise.then(() => ({
+            held: passwordWriteLockHeld(),
+            acquiredAt: passwordWriteLockAcquiredAt(),
+          }));
+          throw new Error("change failed");
+        },
+        { getSession: async () => ({ user: { id: "u" }, session: { id: "s" } }) },
+      );
+      await expect(failing).rejects.toThrow("change failed");
+      expect(heldAtGrant?.toISOString()).toBe("2026-01-01T00:00:00.000Z");
+      expect(passwordWriteLockHeld()).toBe(false);
+      expect(passwordWriteLockAcquiredAt()).toBeUndefined();
+
+      const laterTime = new Date("2026-01-01T00:01:00.000Z");
+      vi.setSystemTime(laterTime);
+      afterSettled.resolve();
+      await expect(late).resolves.toEqual({ held: false, acquiredAt: heldAtGrant });
+
+      // Unrelated work does not inherit the earlier grant time.
+      let unrelatedAcquired: Date | undefined;
+      await withPasswordWriteLock(
+        "/change-password",
+        post("/change-password", {}),
+        async () => {
+          unrelatedAcquired = passwordWriteLockAcquiredAt();
+          return new Response();
+        },
+        { getSession: async () => ({ user: { id: "u" }, session: { id: "s" } }) },
+      );
+      expect(unrelatedAcquired).toEqual(laterTime);
+      expect(passwordWriteLockAcquiredAt()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stamps acquiredAt inside the ALS store only (nothing leaks between requests)", async () => {
+    db.session.findFirst.mockResolvedValue({ id: "s" });
+    const seen: (Date | undefined)[] = [];
+    await withPasswordWriteLock(
+      "/change-password",
+      post("/change-password", {}),
+      async () => {
+        seen.push(passwordWriteLockAcquiredAt());
+        expect(passwordWriteLockHeld()).toBe(true);
+        return new Response();
+      },
+      { getSession: async () => ({ user: { id: "u" }, session: { id: "s" } }) },
+    );
+    seen.push(passwordWriteLockAcquiredAt());
+    expect(seen[0]).toBeInstanceOf(Date);
+    expect(seen[1]).toBeUndefined();
+    expect(passwordWriteLockHeld()).toBe(false);
   });
 });

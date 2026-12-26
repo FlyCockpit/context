@@ -175,3 +175,78 @@ it.each(["update", "updateMany"] as const)(
     });
   },
 );
+
+it("serializes reset-password verification creation under the user's setup lock and stamps createdAt under it", async () => {
+  const { createMockContext } = await vi.importActual<{
+    createMockContext: () => { db: typeof prisma };
+  }>("../../test-utils/src/index");
+  const tx = vi.mocked(createMockContext().db, { deep: true });
+  const lockAcquiredAt = new Date("2026-01-02T03:04:10.000Z");
+  vi.useFakeTimers({ now: new Date("2026-01-02T03:04:00.000Z"), toFake: ["Date"] });
+  try {
+    tx.$executeRaw.mockImplementation(async () => {
+      // The row must not be inserted before the setup lock is acquired.
+      expect(
+        memory.verification?.some((row) => row.identifier === "reset-password:forgot-tok"),
+      ).toBe(false);
+      vi.setSystemTime(lockAcquiredAt);
+      return 1;
+    });
+    db.$transaction.mockImplementation(async (run: (client: typeof tx) => Promise<unknown>) =>
+      run(tx),
+    );
+    const context = await instance().$context;
+    const created = await context.internalAdapter.createVerificationValue({
+      identifier: "reset-password:forgot-tok",
+      value: "u",
+      expiresAt: new Date("2026-01-02T04:04:00.000Z"),
+    });
+    expect(db.$transaction).toHaveBeenCalledOnce();
+    expect(db.$executeRaw).not.toHaveBeenCalled();
+    expect(vi.mocked(prismaAdapter).mock.calls.some(([client]) => client === tx)).toBe(true);
+    expect(
+      tx.$executeRaw.mock.calls.map(([sql, key]) => [(sql as TemplateStringsArray).join("?"), key]),
+    ).toEqual([["SELECT pg_advisory_xact_lock(hashtext(?))", "set-password-link:u"]]);
+    expect(created).toMatchObject({
+      identifier: "reset-password:forgot-tok",
+      value: "u",
+      createdAt: lockAcquiredAt,
+    });
+    expect(
+      memory.verification?.find((row) => row.identifier === "reset-password:forgot-tok"),
+    ).toMatchObject({
+      value: "u",
+      createdAt: lockAcquiredAt,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not lock non-reset verifications and refuses a reset verification without a user id", async () => {
+  const context = await instance().$context;
+  await context.internalAdapter.createVerificationValue({
+    identifier: "2fa-challenge-1",
+    value: "u",
+    expiresAt: new Date(Date.now() + 60_000),
+  });
+  await context.internalAdapter.createVerificationValue({
+    identifier: "reset-password-mailed:hash-1",
+    value: JSON.stringify({ userId: "u", email: "user@example.test" }),
+    expiresAt: new Date(Date.now() + 60_000),
+  });
+  expect(db.$transaction).not.toHaveBeenCalled();
+  expect(db.$executeRaw).not.toHaveBeenCalled();
+
+  await expect(
+    context.adapter.create({
+      model: "verification",
+      data: {
+        identifier: "reset-password:missing-user",
+        value: "",
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    }),
+  ).rejects.toThrow("Reset verification requires a user id");
+  expect(db.$transaction).not.toHaveBeenCalled();
+});

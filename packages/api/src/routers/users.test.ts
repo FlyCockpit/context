@@ -1609,8 +1609,16 @@ describe("usersRouter", () => {
       expect(url.searchParams.get("token")).toBe(token);
       // A reset, not an invitation.
       expect(url.searchParams.has("invite")).toBe(false);
-      const row = createVerificationValue.mock.calls[0]?.[0] as { value: string; expiresAt: Date };
+      const row = createVerificationValue.mock.calls[0]?.[0] as {
+        value: string;
+        expiresAt: Date;
+        createdAt?: Date;
+      };
       expect(row.value).toBe("other-user-id");
+      // Explicit app-clock createdAt so the password-change fence shares one clock.
+      expect(row.createdAt).toBeInstanceOf(Date);
+      expect(row.createdAt!.getTime()).toBeGreaterThanOrEqual(before);
+      expect(row.createdAt!.getTime()).toBeLessThanOrEqual(Date.now());
       // Shown, not mailed: only the reset row, no mailed record.
       expect(createVerificationValue).toHaveBeenCalledTimes(1);
       // Same lifetime as an invite link.

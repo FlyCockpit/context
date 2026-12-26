@@ -11,7 +11,11 @@ export const PASSWORD_WRITE_PATHS: ReadonlySet<string> = new Set([
 ]);
 
 const passwordWrites = new Map<string, Promise<void>>();
-const requestWrite = new AsyncLocalStorage<{ path: string; active: boolean }>();
+const requestWrite = new AsyncLocalStorage<{
+  path: string;
+  active: boolean;
+  acquiredAt: Date;
+}>();
 
 /** Context runs one app replica. Wait for the user's prior write before acquiring DB locks. */
 export async function serializePasswordWrite<T>(userId: string, run: () => Promise<T>): Promise<T> {
@@ -75,7 +79,14 @@ export async function withPasswordWriteLock(
       }
     }
 
-    const write = { path, active: true };
+    // Grant time: only after the mutex was granted and the live-session recheck
+    // passed, using the same single-replica app clock that stamps every
+    // reset-password verification row (both admin-issued and forgot-password),
+    // so a change fencing its reset-link cleanup uses a cutoff nothing minted
+    // before this write could fall after. Never reset by `finally`: a queued
+    // write that reads the store after its `run` returned (or failed) must
+    // still see when its lock was granted.
+    const write = { path, active: true, acquiredAt: new Date() };
     try {
       return await requestWrite.run(write, run);
     } finally {
@@ -86,6 +97,11 @@ export async function withPasswordWriteLock(
 
 export function passwordWriteLockHeld(): boolean {
   return requestWrite.getStore()?.active === true;
+}
+
+/** When this request's password-write lock was granted, or `undefined` outside one. */
+export function passwordWriteLockAcquiredAt(): Date | undefined {
+  return requestWrite.getStore()?.acquiredAt;
 }
 
 export function assertPasswordWriteLocked(): void {

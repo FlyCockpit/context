@@ -425,7 +425,8 @@ export const auth = betterAuth({
           );
           throw error;
         } finally {
-          announceUserSessionsRevoked(target.userId);
+          // Only a change that revoked sessions tears down streams/MCP exchanges.
+          if (target.keepSessionToken !== undefined) announceUserSessionsRevoked(target.userId);
         }
       }
 

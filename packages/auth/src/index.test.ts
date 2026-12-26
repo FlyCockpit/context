@@ -80,7 +80,9 @@ const { openLiveStream } = await vi.importActual<{
     release: () => void;
   }>;
 }>("../../api/src/lib/live-streams");
-const { recordResetLinkMailed } = await import("./password-reset-links");
+const { recordResetLinkMailed, RESET_PASSWORD_IDENTIFIER_PREFIX } = await import(
+  "./password-reset-links"
+);
 
 const revocationWrites = () => [
   db.mcpAgentToken.updateMany,
@@ -1323,7 +1325,17 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
           revokeOtherSessions,
         },
       });
-      expect(db.$transaction).toHaveBeenCalledTimes(revokeOtherSessions ? 1 : 0);
+      expect(db.$transaction).toHaveBeenCalledTimes(revokeOtherSessions ? 2 : 1);
+      // Both changes revoke the user's stale reset links (one setup-lock
+      // transaction each); only the change that signed out other devices
+      // also sweeps credentials. Direct api.changePassword holds no HTTP
+      // password-write lock, so its link delete is unfenced.
+      expect(db.verification.deleteMany).toHaveBeenCalledWith({
+        where: {
+          value: userId,
+          identifier: { startsWith: RESET_PASSWORD_IDENTIFIER_PREFIX },
+        },
+      });
       if (revokeOtherSessions) {
         expect(response.response.token).toBeTypeOf("string");
         expect(memory.session?.filter((row) => row.userId === userId)).toHaveLength(1);
@@ -1344,6 +1356,10 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
         expect(db.mcpAgentToken.updateMany).toHaveBeenCalledWith(
           expect.objectContaining({ where: { userId, revokedAt: null } }),
         );
+      } else {
+        // No session sweep: the caller kept other devices, so no MCP write ran.
+        expect(memory.session?.filter((row) => row.userId === userId)).toHaveLength(2);
+        expect(db.mcpAgentToken.updateMany).not.toHaveBeenCalled();
       }
     },
   );
@@ -1361,6 +1377,7 @@ describe("password reset revocation", { timeout: 30_000 }, () => {
       }),
     ).rejects.toMatchObject({ status: "BAD_REQUEST" });
     expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.verification.deleteMany).not.toHaveBeenCalled();
   });
 });
 
