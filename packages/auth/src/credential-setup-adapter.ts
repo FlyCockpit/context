@@ -170,7 +170,32 @@ export function createCredentialSetupAdapter(
           select?: string[];
           forceAllowId?: boolean;
         }): Promise<R> => {
-          if (args.model.toLowerCase() !== "account" || args.data.providerId === "credential")
+          const model = args.model.toLowerCase();
+          if (
+            model === "verification" &&
+            typeof args.data.identifier === "string" &&
+            args.data.identifier.startsWith(RESET_PASSWORD_IDENTIFIER_PREFIX)
+          ) {
+            const userId = args.data.value;
+            if (typeof userId !== "string" || userId.length === 0)
+              throw new Error("Reset verification requires a user id");
+            const write = (adapter: Adapter) =>
+              adapter.create<Record<string, unknown>, R>({
+                ...args,
+                // Stamp under the setup lock from the same app clock that
+                // stamps password-write lock acquisition and admin-issued links.
+                data: { ...args.data, createdAt: new Date() },
+              });
+            if (tx) {
+              await lockCredentialSetup(tx, userId);
+              return write(inner);
+            }
+            return database.$transaction(async (client) => {
+              await lockCredentialSetup(client, userId);
+              return write(make(client));
+            });
+          }
+          if (model !== "account" || args.data.providerId === "credential")
             return inner.create<T, R>(args);
           if (tx) throw new Error("IdP linking cannot nest inside a reset transaction");
           const userId = args.data.userId;

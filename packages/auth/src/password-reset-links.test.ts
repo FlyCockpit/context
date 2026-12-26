@@ -467,7 +467,9 @@ describe("set-password token (Better-Auth reset)", () => {
     await expect(signIn("alice@example.com", OLD_PASSWORD)).resolves.toBeTruthy();
   });
 
-  it("writes a reset-password row whose value is the user id", async () => {
+  it("writes a reset-password row whose value is the user id and createdAt uses the app clock", async () => {
+    const mintedAt = new Date("2026-11-12T08:30:00.000Z");
+    vi.useFakeTimers({ now: mintedAt, toFake: ["Date"] });
     const createVerificationValue = vi.fn(async () => ({}));
     const expiresAt = new Date("2026-11-19T00:00:00Z");
     const token = await createSetPasswordToken({ createVerificationValue }, "u1", expiresAt);
@@ -476,6 +478,7 @@ describe("set-password token (Better-Auth reset)", () => {
       identifier: `reset-password:${token}`,
       value: "u1",
       expiresAt,
+      createdAt: mintedAt,
     });
   });
 });

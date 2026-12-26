@@ -80,10 +80,12 @@ export async function withPasswordWriteLock(
     }
 
     // Grant time: only after the mutex was granted and the live-session recheck
-    // passed, so a change fencing its reset-link cleanup uses a cutoff nothing
-    // minted before this write could fall before. Never reset by `finally`:
-    // a queued write that reads the store after its `run` returned (or failed)
-    // must still see when its lock was granted.
+    // passed, using the same single-replica app clock that stamps every
+    // reset-password verification row (both admin-issued and forgot-password),
+    // so a change fencing its reset-link cleanup uses a cutoff nothing minted
+    // before this write could fall after. Never reset by `finally`: a queued
+    // write that reads the store after its `run` returned (or failed) must
+    // still see when its lock was granted.
     const write = { path, active: true, acquiredAt: new Date() };
     try {
       return await requestWrite.run(write, run);

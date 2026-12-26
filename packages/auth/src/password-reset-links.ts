@@ -36,6 +36,7 @@ interface VerificationValueWriter {
     identifier: string;
     value: string;
     expiresAt: Date;
+    createdAt?: Date;
   }): Promise<unknown>;
 }
 
@@ -49,6 +50,10 @@ export async function createSetPasswordToken(
     identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}${token}`,
     value: userId,
     expiresAt,
+    // Stamp from the single-replica app clock so admin-issued links share the
+    // same clock as Better Auth's forgot-password rows and
+    // passwordWriteLockAcquiredAt() (instead of PostgreSQL's @default(now())).
+    createdAt: new Date(),
   });
   return token;
 }
