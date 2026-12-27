@@ -651,3 +651,26 @@ test("varied work also stops on price with no step limit", async () => {
         : search(planSteps, 0.5),
   );
 });
+
+test("a tool result survives when a later bill consumes the entire answer reserve", async () => {
+  const modes: string[] = [];
+  await withServer(
+    async (base) => {
+      const result = await investigate(base, { maxRunCostUsd: 1 });
+      assert.equal(result.stopReason, "spending-limit");
+      assert.deepEqual(modes, ["master", "master"]);
+      assert.match(result.answer, /greet.ts/);
+      assert.match(result.answer, /spending limit/i);
+    },
+    ({ mode, planSteps }) => {
+      modes.push(mode);
+      if (planSteps === 0)
+        return {
+          text: "Look up the docs",
+          calls: [{ name: "glob", args: { pattern: "**/*.ts" } }],
+          cost: 0.25,
+        };
+      return planSteps === 1 ? search(1, 0.75) : { text: "too late", calls: [], cost: 1 };
+    },
+  );
+});

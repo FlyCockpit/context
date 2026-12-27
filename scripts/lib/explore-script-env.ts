@@ -67,6 +67,7 @@ export function readExploreScriptEnv(
     maxRunCostUsd !== undefined &&
     (!Number.isFinite(maxRunCostUsd) ||
       maxRunCostUsd < 0 ||
+      (maxRunCostUsd > 0 && maxRunCostUsd < 1e-6) ||
       maxRunCostUsd > Number.MAX_SAFE_INTEGER / 1e6)
   ) {
     return {

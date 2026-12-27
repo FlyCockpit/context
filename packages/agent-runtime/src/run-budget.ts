@@ -17,11 +17,13 @@ export class RunBudget {
     this.reserve = Math.ceil(this.limit / 10);
   }
 
+  private get spentMicros() {
+    // Sum before rounding, as in the run ledger. Sub-micro charges add up.
+    return Math.round(this.spentUsd * 1e6);
+  }
+
   reached(final: boolean): boolean {
-    return (
-      Math.round(this.spentUsd * 1e6) >=
-      (final ? this.limit : Math.max(1, this.limit - this.reserve))
-    );
+    return this.spentMicros >= (final ? this.limit : Math.max(1, this.limit - this.reserve));
   }
 
   /** Check and reserve in one synchronous section, including on provider retries. */
@@ -32,7 +34,7 @@ export class RunBudget {
       const share = Math.max(this.reserve, this.estimate);
       if (
         !this.pending ||
-        Math.round(this.spentUsd * 1e6) + this.pending * share + share <= this.limit - this.reserve
+        this.spentMicros + (this.pending + 1) * share <= this.limit - this.reserve
       ) {
         this.pending++;
         return true;
@@ -54,7 +56,7 @@ export class RunBudget {
     this.pending--;
     if (costUsd !== undefined && costUsd > 0) {
       this.spentUsd += costUsd;
-      this.estimate = Math.max(this.estimate, Math.round(costUsd * 1e6));
+      this.estimate = Math.max(this.estimate, Math.ceil(costUsd * 1e6));
     }
     for (const wake of this.waiters) wake();
   }

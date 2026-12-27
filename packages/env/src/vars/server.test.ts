@@ -90,6 +90,17 @@ describe("answer and version reuse caches", () => {
   });
 });
 
+describe("per-investigation limits", () => {
+  it("accepts free operation, fractional prices and explicit positive step limits", () => {
+    expect(serverVars.COCKPIT_CONTEXT_MAX_RUN_COST_USD.parse("0")).toBe(0);
+    expect(serverVars.COCKPIT_CONTEXT_MAX_RUN_COST_USD.parse("0.000125")).toBe(0.000125);
+    expect(serverVars.COCKPIT_CONTEXT_MAX_ITERATIONS.parse("1101")).toBe(1101);
+  });
+  it.each(["-1", "0.00000001", "abc", "Infinity"])("rejects invalid USD %s", (value) => {
+    expect(serverVars.COCKPIT_CONTEXT_MAX_RUN_COST_USD.safeParse(value).success).toBe(false);
+  });
+});
+
 describe("ephemeral queries", () => {
   it("are off by default with tight caps", () => {
     expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED.parse(undefined)).toBe(false);
@@ -97,9 +108,6 @@ describe("ephemeral queries", () => {
     expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_MODEL.parse(undefined)).toBeUndefined();
     expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS.parse(undefined)).toBeNull();
     expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS.parse(undefined)).toBe(120);
-    expect(serverVars.COCKPIT_CONTEXT_MAX_RUN_COST_USD.parse("0")).toBe(0);
-    expect(serverVars.COCKPIT_CONTEXT_MAX_RUN_COST_USD.parse("0.000125")).toBe(0.000125);
-    expect(serverVars.COCKPIT_CONTEXT_MAX_ITERATIONS.parse("1101")).toBe(1101);
     expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS.parse("31")).toBe(31);
     expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS.parse("120")).toBe(120);
     expect(serverVars.COCKPIT_CONTEXT_EPHEMERAL_CACHE_TTL_SECONDS.parse(undefined)).toBe(900);
@@ -110,7 +118,6 @@ describe("ephemeral queries", () => {
     ["COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED", "yes"],
     ["COCKPIT_CONTEXT_EPHEMERAL_MODEL", ""],
     ["COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS", "0"],
-    ["COCKPIT_CONTEXT_MAX_RUN_COST_USD", "-1"],
     ["COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS", "9"],
     ["COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS", "121"],
     ["COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS", "301"],

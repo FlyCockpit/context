@@ -7,7 +7,8 @@
  * into verify, CI or a test. Needs OPENROUTER_API_KEY and COCKPIT_CONTEXT_MODEL (root
  * `.env` or shell); COCKPIT_CONTEXT_MODEL_API (chat-completions, responses or messages),
  * COCKPIT_CONTEXT_HELPER_MODEL, COCKPIT_CONTEXT_OPENROUTER_BASE_URL,
- * COCKPIT_CONTEXT_MAX_ITERATIONS and COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS are honored when set
+ * COCKPIT_CONTEXT_MAX_ITERATIONS, COCKPIT_CONTEXT_MAX_RUN_COST_USD and
+ * COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS apply to each question
  * (scripts/lib/explore-script-env.ts).
  *
  * `--cases` is a JSON array of

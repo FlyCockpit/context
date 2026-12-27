@@ -397,7 +397,7 @@ async function runInvestigation(params: InvestigationParams): Promise<Investigat
       loopResult.stopReason === "tool-loop" ||
       loopResult.stopReason === "max-iterations" ||
       loopResult.stopReason === "timeout") &&
-    !params.budget?.reached(params.master === true) &&
+    !params.budget?.reached(params.master ?? false) &&
     (!spendingStop || !exploreAgentAnswer(result, params.messages.at(-1)?.id));
   if (!needsSynthesis) {
     return { result, usage: loopUsage, iterations: meter.iterations, forcedFinal: false };
@@ -487,10 +487,7 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
   const budgets = deriveExploreBudgets(options);
   const usd = options.maxRunCostUsd ?? DEFAULT_MAX_RUN_COST_USD;
   const budget = usd > 0 ? new RunBudget(usd) : undefined;
-  const helperMaxIterations =
-    options.helperMaxIterations === undefined
-      ? budgets.helperMaxIterations
-      : options.helperMaxIterations;
+  const { helperMaxIterations = budgets.helperMaxIterations } = options;
   const helperTimeoutMs = options.helperTimeoutMs ?? budgets.helperTimeoutMs;
   const synthesisTimeoutMs = options.synthesisTimeoutMs ?? budgets.synthesisTimeoutMs;
   const deadlineAt = Date.now() + budgets.timeoutMs;
@@ -541,6 +538,7 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
     signal: AbortSignal,
   ): Promise<ExploreHelperRun> => {
     const start: ExploreHelperStart = { index: state.nextHelperIndex++, ...brief };
+    const questionId = `explore-helper-${start.index}-user`;
     // Queued for a slot past an abort or the master's deadline: never start it
     // (no onHelperStart, so the caller records no helper run that never ran).
     const exhausted = budget?.reached(false);
@@ -573,7 +571,7 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
         synthesisPrompt: helperSynthesisPrompt,
         messages: [
           {
-            id: `explore-helper-${start.index}-user`,
+            id: questionId,
             role: "user",
             parts: [
               {
@@ -598,18 +596,15 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
         onMessagesChange: hooks?.onMessagesChange,
         onUsage: hooks?.onUsage,
       });
+      const answer = exploreAgentAnswer(outcome.result);
       run = {
         ...base,
         stopReason: outcome.result.stopReason,
         forcedFinal: outcome.forcedFinal,
         answer:
           outcome.result.stopReason === "spending-limit"
-            ? limitedAnswer(
-                exploreAgentAnswer(outcome.result),
-                outcome.result.messages,
-                `explore-helper-${start.index}-user`,
-              )
-            : exploreAgentAnswer(outcome.result),
+            ? limitedAnswer(answer, outcome.result.messages, questionId)
+            : answer,
         usage: outcome.usage,
         iterations: outcome.iterations,
         ...(outcome.synthesisError ? { error: outcome.synthesisError } : {}),
@@ -756,7 +751,9 @@ function limitedAnswer(answer: string, messages: AgentMessage[], questionId: str
     .slice(question + 1)
     .flatMap((message) =>
       message.parts.flatMap((part) =>
-        part.type === "tool-result" && typeof part.content === "string" ? [part.content] : [],
+        part.type === "tool-result" && typeof part.content === "string" && part.content.trim()
+          ? [part.content]
+          : [],
       ),
     );
   return [notice, ...findings.slice(-3).map((text) => text.slice(0, 4000))].join("\n\n");

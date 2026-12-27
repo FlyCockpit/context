@@ -101,6 +101,13 @@ function perUserCap(envKey: string, defaultCount: number) {
 // `extends` merges, it does not allow overriding.
 // ---------------------------------------------------------------------------
 
+const optionalSteps = z.coerce
+  .number()
+  .int()
+  .positive()
+  .optional()
+  .transform((value) => value ?? null);
+
 export const serverVars = {
   // In-process background job runner (packages/jobs): jobs executed at once.
   JOBS_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(2),
@@ -202,12 +209,9 @@ export const serverVars = {
   // appended. For the local fake OpenRouter server or a compatible gateway.
   // Production refuses a non-https value; the messages API needs the /v1.
   COCKPIT_CONTEXT_OPENROUTER_BASE_URL: httpUrl("COCKPIT_CONTEXT_OPENROUTER_BASE_URL").optional(),
-  COCKPIT_CONTEXT_MAX_ITERATIONS: z.coerce
-    .number()
-    .int()
-    .positive()
-    .optional()
-    .transform((value) => value ?? null),
+  // Optional step limits. The main limit scales to helpers and summaries.
+  COCKPIT_CONTEXT_MAX_ITERATIONS: optionalSteps,
+  // A single USD allowance per question, measured in microdollars. Zero disables it.
   COCKPIT_CONTEXT_MAX_RUN_COST_USD: z.coerce
     .number()
     .min(0)
@@ -284,12 +288,7 @@ export const serverVars = {
   // The run engine also enforces the 120 s time ceiling.
   COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED: strictBooleanFlag(false),
   COCKPIT_CONTEXT_EPHEMERAL_MODEL: z.string().min(1).optional(),
-  COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS: z.coerce
-    .number()
-    .int()
-    .min(1)
-    .optional()
-    .transform((value) => value ?? null),
+  COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS: optionalSteps,
   COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS: z.coerce.number().int().min(10).max(120).default(120),
   COCKPIT_CONTEXT_EPHEMERAL_CACHE_TTL_SECONDS: z.coerce
     .number()

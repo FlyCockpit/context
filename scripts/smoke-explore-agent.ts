@@ -9,8 +9,8 @@
  * `.env`, which the package script loads with `node --env-file-if-exists`, or
  * from the shell). COCKPIT_CONTEXT_MODEL_API (chat-completions, responses or messages),
  * COCKPIT_CONTEXT_HELPER_MODEL, COCKPIT_CONTEXT_OPENROUTER_BASE_URL (point it at the
- * fake OpenRouter server for a free run) and COCKPIT_CONTEXT_MAX_ITERATIONS /
- * COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS are honored when set (scripts/lib/explore-script-env.ts).
+ * fake OpenRouter server for a free run). The optional step and spending limits
+ * use the server settings, with a 120 s smoke timeout unless overridden.
  * The usage line lists the generation ids, for checking the cost against
  * OpenRouter's `GET /api/v1/generation?id=`.
  *

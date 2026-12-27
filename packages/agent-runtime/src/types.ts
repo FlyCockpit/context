@@ -150,7 +150,7 @@ export interface AgentLoopOptions {
   tools: AgentTool[];
   /**
    * Max model dispatches. `null` means unlimited — in that case the wall-clock
-   * deadline (and the loop guard) are the only termination backstops, so callers
+   * deadline remains essential for unpriced or varied work, so callers
    * that pass `null` should pass a `timeoutMs`/`deadlineAt` too.
    */
   maxIterations: number | null;

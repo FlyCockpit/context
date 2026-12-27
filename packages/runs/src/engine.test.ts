@@ -4075,7 +4075,7 @@ describe("startEphemeralConversation", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it("disables forced synthesis for ephemeral runs so iteration and time ceilings are hard", async () => {
+  it("keeps the ephemeral deadline hard and forwards an explicit step cap", async () => {
     const engine = ephemeralEngine();
     const started = await engine.startEphemeralConversation(ASK);
     await engine.waitForRun({ ownerId: OWNER, runId: started.runId, timeoutMs: 5_000 });

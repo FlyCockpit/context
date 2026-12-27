@@ -100,9 +100,11 @@ type RetryOptions = {
    * provider reported (retried or not): the provider may bill it, and neither the
    * retry nor the final error reports it otherwise.
    */
-  beforeAttempt?: () => Promise<boolean>;
-  afterAttempt?: (usage?: ProviderTokenUsage) => void;
   onAttemptUsage?: (usage: ProviderTokenUsage) => void;
+  /** Reserve funds immediately before each dispatch, retries included. */
+  beforeAttempt?: () => Promise<boolean>;
+  /** Release that reservation once, on a terminal chunk, failure or stream cancellation. */
+  afterAttempt?: (usage?: ProviderTokenUsage) => void;
   /** Test seam: override delay scheduling (receives ms). */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** Test seam: fixed random for deterministic backoff. */
