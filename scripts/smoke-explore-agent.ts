@@ -10,7 +10,8 @@
  * from the shell). COCKPIT_CONTEXT_MODEL_API (chat-completions, responses or messages),
  * COCKPIT_CONTEXT_HELPER_MODEL, COCKPIT_CONTEXT_OPENROUTER_BASE_URL (point it at the
  * fake OpenRouter server for a free run). The optional step and spending limits
- * use the server settings, with a 120 s smoke timeout unless overridden.
+ * use the server settings; COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS unset means no
+ * time limit, as on the server.
  * The usage line lists the generation ids, for checking the cost against
  * OpenRouter's `GET /api/v1/generation?id=`.
  *
@@ -62,7 +63,7 @@ const result = await runExploreAgent({
   baseUrl,
   maxRunCostUsd,
   maxIterations,
-  timeoutMs: (timeoutSeconds ?? 120) * 1000,
+  timeoutMs: timeoutSeconds === undefined ? undefined : timeoutSeconds * 1000,
   maxParallelHelpers,
   maxHelpers,
   onTurn: ({ seq, role }) => console.log(`[smoke-explore] turn ${seq} ${role}`),

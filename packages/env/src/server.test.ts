@@ -299,7 +299,7 @@ describe("server env — Cockpit Context", () => {
     expect(mod.env.COCKPIT_CONTEXT_MAX_ITERATIONS).toBeNull();
     expect(mod.env.COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS).toBeNull();
     expect(mod.env.COCKPIT_CONTEXT_MAX_RUN_COST_USD).toBe(5);
-    expect(mod.env.COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS).toBe(600);
+    expect(mod.env.COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS).toBeNull();
     expect(mod.env.COCKPIT_CONTEXT_MODEL_STALL_SECONDS).toBe(90);
     expect(mod.env.COCKPIT_CONTEXT_MAX_CONCURRENT_RUNS).toBe(4);
     expect(mod.env.COCKPIT_CONTEXT_MAX_CONCURRENT_RUNS_PER_USER).toBe(3);

@@ -9,7 +9,8 @@
  *   COCKPIT_CONTEXT_OPENROUTER_BASE_URL               API root ending in /v1 (the fake server, a gateway)
  *   COCKPIT_CONTEXT_MAX_ITERATIONS                    optional positive integer
  *   COCKPIT_CONTEXT_MAX_RUN_COST_USD                  default 5; 0 disables
- *   COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS               positive integer
+ *   COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS               optional positive integer;
+ *                                                     unset = no time limit
  *   COCKPIT_CONTEXT_MAX_PARALLEL_HELPERS              positive integer
  *   COCKPIT_CONTEXT_MAX_HELPERS                       positive integer
  */

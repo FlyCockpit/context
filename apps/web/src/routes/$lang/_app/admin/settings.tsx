@@ -558,7 +558,8 @@ function LimitsCard({ limits }: { limits: RuntimeConfig["limits"] }) {
     {
       key: "runTimeout",
       envName: "COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS",
-      value: seconds(limits.runTimeoutSeconds),
+      // Unset (or 0) = no default time limit; the spending limit ends the run.
+      value: steps(limits.runTimeoutSeconds),
     },
     {
       key: "modelStall",

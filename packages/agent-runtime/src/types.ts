@@ -176,6 +176,15 @@ export interface AgentLoopOptions {
    */
   deadlineAt?: number | null;
   /**
+   * Read before every dispatch: the current absolute deadline (epoch ms) or
+   * `null`. For a deadline armed while the loop is already running — an unpriced
+   * run's 600 s fallback, armed by the first dispatch the provider answered
+   * without a cost. Read per dispatch so a mid-flight arming is enforced by the
+   * loop's own deadline plumbing (a clean stop and a synthesis turn), not by a
+   * shared abort signal that would also cut off the synthesis.
+   */
+  deadlineAtSource?: () => number | null;
+  /**
    * Stable identifier for this request's cacheable prefix (system prompt + tool schemas).
    * Forwarded as the prompt-cache key: OpenRouter's `session_id` (keeps the session on one
    * provider) and, on the responses API, OpenAI's `prompt_cache_key`. Callers derive it

@@ -746,10 +746,8 @@ export const ENV_VARS: EnvVar[] = [
   {
     key: "COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS",
     group: "agent",
-    source: "default",
-    default: "600",
-    advanced: true,
-    hint: "Investigation timeout in seconds; also sets the checkout lease. Final synthesis gets separate time.",
+    source: "manual",
+    hint: "Optional wall-clock limit per investigation in seconds (10 to 86400). Helpers get 15% of it (at least 10 s), synthesis the smaller of it and 90 s, summaries half capped at 600 s. Unset or 0 = no limit: a run ends when it finishes or hits its spending limit. A 600 s fallback still caps an investigation the spending limit cannot meter (no provider prices, or COCKPIT_CONTEXT_MAX_RUN_COST_USD is 0), and it still gets a final answer.",
   },
   {
     key: "COCKPIT_CONTEXT_MAX_PARALLEL_HELPERS",

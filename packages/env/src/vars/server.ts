@@ -93,6 +93,29 @@ function perUserCap(envKey: string, defaultCount: number) {
     .default(defaultCount);
 }
 
+/**
+ * An optional seconds knob that reads `0` as "off" (`null`), like the optional
+ * step limits: unset or `0` parses as `null`, any other whole number must sit
+ * in `[min, max]`. Stricter than `z.coerce.number()` on purpose — "1.5",
+ * "1e3" and "ten" fail startup with a message naming the variable.
+ */
+function optionalSeconds(envKey: string, min: number, max: number) {
+  const message = `${envKey} must be a whole number from ${min} to ${max}, or unset or 0 for no limit`;
+  return z
+    .string()
+    .trim()
+    .regex(/^[0-9]+$/, message)
+    .optional()
+    .transform((raw, ctx) => {
+      const value = raw === undefined ? 0 : Number(raw);
+      if (value !== 0 && (value < min || value > max)) {
+        ctx.addIssue({ code: "custom", message });
+        return z.NEVER;
+      }
+      return value === 0 ? null : value;
+    });
+}
+
 // ---------------------------------------------------------------------------
 // Server-only variable DECLARATIONS. See ./shared.ts for why these live in a
 // side-effect-free module of their own.
@@ -221,7 +244,18 @@ export const serverVars = {
       "Set at least one microdollar, or 0 to disable",
     )
     .default(5),
-  COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS: z.coerce.number().int().min(10).max(86_400).default(600),
+  // Optional wall-clock limit per investigation (packages/explore budgets the
+  // helpers and the synthesis from it, and the run engine sizes the checkout
+  // lease from it). Unset or 0 = no default time limit: a run ends when it
+  // finishes or hits its spending limit. A 600 s fallback is armed only when
+  // the spending limit cannot work (the provider reports no prices, or
+  // COCKPIT_CONTEXT_MAX_RUN_COST_USD is 0), and an explicit value always
+  // applies.
+  COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS: optionalSeconds(
+    "COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS",
+    10,
+    86_400,
+  ),
   // `delegate_explore` helpers per investigation (one question): how many run
   // at once, and how many it may start in total across all its calls. A
   // parallel limit above the total is clamped to it with a startup warning

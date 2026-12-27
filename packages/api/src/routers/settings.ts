@@ -112,6 +112,7 @@ export const settingsRouter = {
         maxIterations: env.COCKPIT_CONTEXT_MAX_ITERATIONS,
         ephemeralMaxIterations: env.COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS,
         maxRunCostUsd: env.COCKPIT_CONTEXT_MAX_RUN_COST_USD,
+        /** COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS; null = unset or 0 (no default time limit). */
         runTimeoutSeconds: env.COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS,
         modelStallSeconds: env.COCKPIT_CONTEXT_MODEL_STALL_SECONDS,
         /** Effective (clamped to `maxHelpers`). */

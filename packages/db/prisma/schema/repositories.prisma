@@ -156,7 +156,9 @@ model CheckoutLease {
   Checkout   Checkout @relation(fields: [checkoutId], references: [id], onDelete: Cascade)
   runId      String
   AgentRun   AgentRun @relation(fields: [runId], references: [id], onDelete: Cascade)
-  /// `now + COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS` at acquisition.
+  /// Finite window renewed while its run stays live: the run timeout plus a
+  /// 5-minute slack, else 10 minutes when no timeout is set. Never limits a
+  /// live run, but a crashed run's checkout is reclaimed once it expires.
   expiresAt  DateTime
 
   @@unique([runId, checkoutId])

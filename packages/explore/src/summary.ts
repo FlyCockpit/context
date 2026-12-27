@@ -30,8 +30,13 @@ export type CheckoutSummaryOptions = Omit<
   package: ExplorePackageInfo;
   /** Iteration budget; defaults to `deriveExploreBudgets().summaryMaxIterations` (unlimited). */
   maxIterations?: number | null;
-  /** Wall-clock budget; defaults to `deriveExploreBudgets().summaryTimeoutMs` (300 s). */
-  timeoutMs?: number;
+  /**
+   * Wall-clock budget; defaults to `deriveExploreBudgets().summaryTimeoutMs` —
+   * half of an explicit run timeout (at least 10 s), else half of the old 600 s
+   * default (300 s). A checkout summary is a bounded background job, so it
+   * keeps a finite cap whatever the run's own limit.
+   */
+  timeoutMs?: number | null;
 };
 
 export type CheckoutSummaryResult = ExploreAgentResult & {
