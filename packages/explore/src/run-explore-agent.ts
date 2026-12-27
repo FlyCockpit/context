@@ -84,7 +84,7 @@ export type ExploreBudgets = {
  * time limit) a priced investigation leaves helpers and synthesis unbounded in
  * time, and only the unpriced fallback (armed by the first dispatch the
  * provider answered without a price, or up front when the spending limit is
- * off) keeps the 600 s cap — the synthesis' 90 s of that budget is its own.
+ * off) keeps the 600 s cap; the synthesis then still gets at least 90 s.
  *
  * Summaries are different: a checkout summary is a bounded background job
  * (`checkout.summarize`), never an open-ended investigation, so it keeps a
@@ -110,7 +110,7 @@ export function deriveExploreBudgets(
           ? null
           : Math.min(maxIterations, Math.max(2, Math.round(maxIterations * 0.06))),
       helperTimeoutMs: null,
-      synthesisTimeoutMs: DEFAULT_SYNTHESIS_TIMEOUT_MS,
+      synthesisTimeoutMs: null,
       summaryMaxIterations:
         maxIterations === null
           ? null
@@ -478,6 +478,7 @@ async function runInvestigation(params: InvestigationParams): Promise<Investigat
   };
   // The synthesis loop re-announces its seeds; the transcript part was relayed already.
   relay.skipNext(transcript.length);
+  const minimumDeadlineAt = Date.now() + DEFAULT_SYNTHESIS_TIMEOUT_MS;
   try {
     const synthesis = await runAgentLoop({
       model: params.model,
@@ -490,16 +491,13 @@ async function runInvestigation(params: InvestigationParams): Promise<Investigat
       timeoutMs: params.synthesisTimeoutMs,
       // Ephemeral investigations have a hard time ceiling, synthesis included.
       ...(!params.forceFinalAnswer ? { deadlineAt: params.deadlineAt } : {}),
-      // The unpriced fallback caps the synthesis turn as well — while it is
-      // still in the future. Once it has fired (the master stopped at it), the
-      // synthesis runs under its own `synthesisTimeoutMs` instead: an
-      // already-expired deadline would end the turn before its first dispatch
-      // and lose the answer it exists to write.
+      // The unpriced fallback caps the synthesis turn as well, but always
+      // leaves it time to write the answer, also when the master stopped at it.
       ...(params.unpricedDeadline
         ? {
             deadlineAtSource: () => {
               const at = params.unpricedDeadline?.() ?? null;
-              return at !== null && at > Date.now() ? at : null;
+              return at === null ? null : Math.max(at, minimumDeadlineAt);
             },
           }
         : {}),

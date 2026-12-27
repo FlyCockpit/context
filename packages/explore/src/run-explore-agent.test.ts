@@ -361,8 +361,7 @@ describe("runExploreAgent", () => {
           // The master stopped at the fired fallback: the synthesis' own source
           // must not hand it the expired deadline (that would end the turn
           // before its first dispatch and lose the answer).
-          const at = (options as LoopOptions).deadlineAtSource?.() ?? null;
-          expect(at === null || at > Date.now()).toBe(true);
+          expect((options as LoopOptions).deadlineAtSource?.()).toBe(Date.now() + 90_000);
           return completed([...options.messages, assistant("syn", "found: src/greet.ts")]);
         }
         await options.onUsage?.({ inputTokens: 4, outputTokens: 1 }); // unpriced
@@ -383,6 +382,24 @@ describe("runExploreAgent", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("puts no time limit on the final answer of a priced run", async () => {
+    runAgentLoop.mockImplementation(async (options) => {
+      if (isSynthesis(options)) {
+        expect(options.timeoutMs).toBeNull();
+        expect((options as LoopOptions).deadlineAtSource?.() ?? null).toBeNull();
+        return completed([...options.messages, assistant("syn", "found: src/greet.ts")]);
+      }
+      await options.onUsage?.({ inputTokens: 4, outputTokens: 1, costUsd: 0.001 });
+      return {
+        stopReason: "tool-loop",
+        messages: options.messages,
+        usage: { inputTokens: 4, outputTokens: 1 },
+      };
+    });
+    const result = await runExploreAgent({ ...base, question: "q", repoMap: false });
+    expect(result.answer).toContain("found: src/greet.ts");
   });
 
   it("a run past the old 600 s default finishes when it is priced and unbounded", async () => {
@@ -1218,7 +1235,7 @@ describe("deriveExploreBudgets", () => {
       timeoutMs: null,
       helperMaxIterations: null,
       helperTimeoutMs: null,
-      synthesisTimeoutMs: 90_000,
+      synthesisTimeoutMs: null,
       summaryMaxIterations: null,
       // A checkout summary is a bounded background job, not an investigation:
       // half of the old 600 s default even without a run timeout.
