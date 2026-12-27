@@ -502,11 +502,7 @@ const ACTIVITY_CHANGE: Partial<Record<RunEvent["type"], RunActivityEvent["change
  */
 const SUMMARY_SLOT = { perUser: false } as const;
 
-/**
- * Hard ceilings for an ephemeral run, also the defaults for a config that
- * leaves COCKPIT_CONTEXT_EPHEMERAL_* out: config may lower them, never raise them.
- */
-const MAX_EPHEMERAL_ITERATIONS = 15;
+/** Ephemeral runs may use a shorter timeout. */
 const MAX_EPHEMERAL_TIMEOUT_MS = 120_000;
 /** COCKPIT_CONTEXT_EPHEMERAL_CACHE_TTL_SECONDS default, for a config that leaves it out. */
 const DEFAULT_EPHEMERAL_CACHE_TTL_MS = 900_000;
@@ -1229,7 +1225,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
      * the run's repo map is built (or when the run ends). Idempotent.
      */
     releasePrep: () => void;
-    maxIterations: number;
+    maxIterations: number | null;
     timeoutMs: number;
     model: string;
   };
@@ -1584,6 +1580,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
           ...overview,
           repoMap,
           ...exploreModelOptions(runModels),
+          maxRunCostUsd: config.maxRunCostUsd,
           maxIterations: ephemeral ? ephemeral.maxIterations : budgets.maxIterations,
           timeoutMs: ephemeral ? ephemeral.timeoutMs : budgets.timeoutMs,
           maxParallelHelpers: config.maxParallelHelpers,
@@ -2173,6 +2170,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
           },
           repoMap,
           ...exploreModelOptions(models),
+          maxRunCostUsd: config.maxRunCostUsd,
           maxIterations: budgets.summaryMaxIterations,
           timeoutMs: budgets.summaryTimeoutMs,
           abortSignal: signal,
@@ -2413,10 +2411,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
             subdirectory: acquired.subdirectory,
             release,
             releasePrep,
-            maxIterations: Math.min(
-              config.ephemeralMaxIterations ?? MAX_EPHEMERAL_ITERATIONS,
-              MAX_EPHEMERAL_ITERATIONS,
-            ),
+            maxIterations: config.ephemeralMaxIterations ?? null,
             timeoutMs: Math.min(
               config.ephemeralTimeoutMs ?? MAX_EPHEMERAL_TIMEOUT_MS,
               MAX_EPHEMERAL_TIMEOUT_MS,

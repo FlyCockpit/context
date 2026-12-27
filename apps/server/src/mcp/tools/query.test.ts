@@ -573,6 +573,19 @@ describe("queryResult", () => {
     );
     expect(JSON.stringify(failed)).not.toContain("sk-or-123");
     expect(failed).toMatchObject({ status: "failed", message: expect.stringContaining("model") });
+    const limited = queryResult(
+      snapshot({
+        status: "completed",
+        stopReason: "spending-limit",
+        answer: "Findings. The spending limit ended this investigation.",
+      }),
+      null,
+    );
+    expect(limited).toMatchObject({
+      status: "completed",
+      answer: expect.stringContaining("spending limit"),
+    });
+
     const stopped = queryResult(snapshot({ status: "stopped", answer: "Partial answer." }), null);
     expect(stopped).toMatchObject({ status: "stopped", answer: "Partial answer." });
   });

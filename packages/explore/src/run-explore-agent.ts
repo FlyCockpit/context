@@ -10,6 +10,7 @@ import {
   defineTool,
   type ModelApi,
   type ResultStore,
+  RunBudget,
   runAgentLoop,
   wrapUntrustedContent,
 } from "@cockpit-context/agent-runtime";
@@ -37,7 +38,8 @@ import { sumUsage, UsageMeter, ZERO_USAGE } from "./usage";
 // ---------------------------------------------------------------------------
 
 /** Master dispatch budget (COCKPIT_CONTEXT_MAX_ITERATIONS default). */
-export const DEFAULT_MAX_ITERATIONS = 100;
+export const DEFAULT_MAX_ITERATIONS = null;
+export const DEFAULT_MAX_RUN_COST_USD = 5;
 /** Master wall-clock budget (COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS default, in ms). */
 export const DEFAULT_RUN_TIMEOUT_MS = 600_000;
 /** Inline budget for the combined helper reports the master reads. */
@@ -57,35 +59,39 @@ const REPORT_TRUNCATED = "\n…[report truncated]";
 export const FORCE_FINAL_MESSAGE_ID = "explore-force-final";
 
 export type ExploreBudgets = {
-  maxIterations: number;
+  maxIterations: number | null;
   timeoutMs: number;
-  helperMaxIterations: number;
+  helperMaxIterations: number | null;
   helperTimeoutMs: number;
   synthesisTimeoutMs: number;
-  summaryMaxIterations: number;
+  summaryMaxIterations: number | null;
   summaryTimeoutMs: number;
 };
 
 /**
  * Derive the helper, synthesis and summary budgets from the master's.
  *
- * The ratios set the helper, synthesis and summary budgets at the env defaults
- * (100 iterations / 600 s): helpers get 6 iterations and 90 s, the force-final
- * synthesis 90 s, and the checkout summary 30 iterations and 300 s. Every
- * derived value can still be overridden per call.
+ * Only an explicit step limit scales to helpers and summaries. The 600 s
+ * default gives helpers and synthesis 90 s each and summaries 300 s.
  */
 export function deriveExploreBudgets(
-  base: { maxIterations?: number; timeoutMs?: number } = {},
+  base: { maxIterations?: number | null; timeoutMs?: number } = {},
 ): ExploreBudgets {
   const maxIterations = base.maxIterations ?? DEFAULT_MAX_ITERATIONS;
   const timeoutMs = base.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
   return {
     maxIterations,
     timeoutMs,
-    helperMaxIterations: Math.min(maxIterations, Math.max(2, Math.round(maxIterations * 0.06))),
+    helperMaxIterations:
+      maxIterations === null
+        ? null
+        : Math.min(maxIterations, Math.max(2, Math.round(maxIterations * 0.06))),
     helperTimeoutMs: Math.max(10_000, Math.round(timeoutMs * 0.15)),
     synthesisTimeoutMs: Math.min(timeoutMs, 90_000),
-    summaryMaxIterations: Math.min(maxIterations, Math.max(5, Math.round(maxIterations * 0.3))),
+    summaryMaxIterations:
+      maxIterations === null
+        ? null
+        : Math.min(maxIterations, Math.max(5, Math.round(maxIterations * 0.3))),
     summaryTimeoutMs: Math.max(10_000, Math.round(timeoutMs * 0.5)),
   };
 }
@@ -164,14 +170,16 @@ export type ExploreAgentOptions = {
   /** COCKPIT_CONTEXT_MODEL_STALL_SECONDS in ms (see `AgentModel.stallTimeoutMs`). */
   stallTimeoutMs?: number;
 
-  maxIterations?: number;
+  maxIterations?: number | null;
   timeoutMs?: number;
-  helperMaxIterations?: number;
+  /** Per-investigation billed USD, shared with helpers. Zero disables it. */
+  maxRunCostUsd?: number;
+  helperMaxIterations?: number | null;
   helperTimeoutMs?: number;
   synthesisTimeoutMs?: number;
   abortSignal?: AbortSignal;
 
-  /** When the loop stops on max-iterations/timeout, run a no-tool synthesis turn. Default true. */
+  /** Add synthesis after a step, loop or time stop. Spending stops always use any reserve. */
   forceFinalAnswer?: boolean;
   /** Register `delegate_explore` (master mode). Default true. */
   allowDelegation?: boolean;
@@ -275,12 +283,14 @@ export class ExploreAgentError extends Error {
 // ---------------------------------------------------------------------------
 
 type InvestigationParams = {
+  budget?: RunBudget;
+  master?: boolean;
   model: AgentModel;
   tools: AgentTool[];
   systemPrompt: string;
   synthesisPrompt: string;
   messages: AgentMessage[];
-  maxIterations: number;
+  maxIterations: number | null;
   timeoutMs: number;
   deadlineAt?: number;
   synthesisTimeoutMs: number;
@@ -358,6 +368,7 @@ async function runInvestigation(params: InvestigationParams): Promise<Investigat
     messages: params.messages,
     tools: params.tools,
     maxIterations: params.maxIterations,
+    budget: params.budget,
     timeoutMs: params.timeoutMs,
     deadlineAt: params.deadlineAt,
     abortSignal: params.abortSignal,
@@ -379,9 +390,15 @@ async function runInvestigation(params: InvestigationParams): Promise<Investigat
   const transcript = relay.transcript(loopResult);
   const result: AgentLoopResult = { ...loopResult, messages: transcript, usage: loopUsage };
 
+  const spendingStop = loopResult.stopReason === "spending-limit";
   const needsSynthesis =
-    params.forceFinalAnswer &&
-    (loopResult.stopReason === "max-iterations" || loopResult.stopReason === "timeout");
+    (params.forceFinalAnswer || spendingStop) &&
+    (spendingStop ||
+      loopResult.stopReason === "tool-loop" ||
+      loopResult.stopReason === "max-iterations" ||
+      loopResult.stopReason === "timeout") &&
+    !params.budget?.reached(params.master === true) &&
+    (!spendingStop || !exploreAgentAnswer(result, params.messages.at(-1)?.id));
   if (!needsSynthesis) {
     return { result, usage: loopUsage, iterations: meter.iterations, forcedFinal: false };
   }
@@ -407,7 +424,11 @@ async function runInvestigation(params: InvestigationParams): Promise<Investigat
       messages: [...transcript, forceFinal],
       tools: [],
       maxIterations: 1,
+      finalAnswer: params.master,
+      budget: params.budget,
       timeoutMs: params.synthesisTimeoutMs,
+      // Ephemeral investigations have a hard time ceiling, synthesis included.
+      ...(!params.forceFinalAnswer ? { deadlineAt: params.deadlineAt } : {}),
       abortSignal: params.abortSignal,
       onTurn: relay.hook,
       onMessagesChange: params.onMessagesChange,
@@ -418,7 +439,8 @@ async function runInvestigation(params: InvestigationParams): Promise<Investigat
       result: {
         ...synthesis,
         // Report why the investigation stopped, not the synthesis turn's clean finish.
-        stopReason: loopResult.stopReason,
+        stopReason:
+          synthesis.stopReason === "spending-limit" ? synthesis.stopReason : loopResult.stopReason,
         messages: synthesis.messages,
         usage,
       },
@@ -463,7 +485,12 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
   const forceFinalAnswer = options.forceFinalAnswer ?? true;
   const allowDelegation = options.allowDelegation ?? true;
   const budgets = deriveExploreBudgets(options);
-  const helperMaxIterations = options.helperMaxIterations ?? budgets.helperMaxIterations;
+  const usd = options.maxRunCostUsd ?? DEFAULT_MAX_RUN_COST_USD;
+  const budget = usd > 0 ? new RunBudget(usd) : undefined;
+  const helperMaxIterations =
+    options.helperMaxIterations === undefined
+      ? budgets.helperMaxIterations
+      : options.helperMaxIterations;
   const helperTimeoutMs = options.helperTimeoutMs ?? budgets.helperTimeoutMs;
   const synthesisTimeoutMs = options.synthesisTimeoutMs ?? budgets.synthesisTimeoutMs;
   const deadlineAt = Date.now() + budgets.timeoutMs;
@@ -516,7 +543,8 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
     const start: ExploreHelperStart = { index: state.nextHelperIndex++, ...brief };
     // Queued for a slot past an abort or the master's deadline: never start it
     // (no onHelperStart, so the caller records no helper run that never ran).
-    if (signal.aborted) {
+    const exhausted = budget?.reached(false);
+    if (signal.aborted || exhausted) {
       return {
         ...start,
         model: helperModel.model,
@@ -524,7 +552,9 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
         answer: "",
         usage: ZERO_USAGE,
         iterations: 0,
-        error: "Helper not started: the investigation was aborted.",
+        error: exhausted
+          ? "Helper not started: spending limit reached."
+          : "Helper not started: the investigation was aborted.",
       };
     }
     let hooks: ExploreHelperHooks | undefined;
@@ -553,6 +583,7 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
             ],
           },
         ],
+        budget,
         maxIterations: helperMaxIterations,
         timeoutMs: helperTimeoutMs,
         // Never outlive the master's own deadline.
@@ -571,7 +602,14 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
         ...base,
         stopReason: outcome.result.stopReason,
         forcedFinal: outcome.forcedFinal,
-        answer: exploreAgentAnswer(outcome.result),
+        answer:
+          outcome.result.stopReason === "spending-limit"
+            ? limitedAnswer(
+                exploreAgentAnswer(outcome.result),
+                outcome.result.messages,
+                `explore-helper-${start.index}-user`,
+              )
+            : exploreAgentAnswer(outcome.result),
         usage: outcome.usage,
         iterations: outcome.iterations,
         ...(outcome.synthesisError ? { error: outcome.synthesisError } : {}),
@@ -662,6 +700,9 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
       systemPrompt,
       synthesisPrompt,
       messages,
+      budget,
+      master: true,
+      ...(forceFinalAnswer ? {} : { deadlineAt }),
       maxIterations: budgets.maxIterations,
       timeoutMs: budgets.timeoutMs,
       synthesisTimeoutMs,
@@ -687,9 +728,11 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
   }
 
   await settleHelpers();
+  const answer = exploreAgentAnswer(outcome.result, questionId);
+  const spendingStop = outcome.result.stopReason === "spending-limit";
   return {
     ...outcome.result,
-    answer: exploreAgentAnswer(outcome.result, questionId),
+    answer: spendingStop ? limitedAnswer(answer, outcome.result.messages, questionId) : answer,
     usage: sumUsage(outcome.usage, helperUsage()),
     ownUsage: outcome.usage,
     iterations: outcome.iterations,
@@ -700,6 +743,23 @@ export async function runExploreAgent(options: ExploreAgentOptions): Promise<Exp
     delegateCalls: state.delegateCalls,
     helperRuns: state.helperRuns,
   };
+}
+
+/** If a single charge consumed even the reserve, retain the latest evidence
+ * without another model call. Only include results from the current question. */
+function limitedAnswer(answer: string, messages: AgentMessage[], questionId: string): string {
+  const notice = "The spending limit ended this investigation.";
+  if (answer) return answer + "\n\n" + notice;
+  const question = messages.findIndex((message) => message.id === questionId);
+  if (question < 0) return notice;
+  const findings = messages
+    .slice(question + 1)
+    .flatMap((message) =>
+      message.parts.flatMap((part) =>
+        part.type === "tool-result" && typeof part.content === "string" ? [part.content] : [],
+      ),
+    );
+  return [notice, ...findings.slice(-3).map((text) => text.slice(0, 4000))].join("\n\n");
 }
 
 function modelFor(options: ExploreAgentOptions, model: string): AgentModel {

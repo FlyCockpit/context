@@ -100,6 +100,8 @@ type RetryOptions = {
    * provider reported (retried or not): the provider may bill it, and neither the
    * retry nor the final error reports it otherwise.
    */
+  beforeAttempt?: () => Promise<boolean>;
+  afterAttempt?: (usage?: ProviderTokenUsage) => void;
   onAttemptUsage?: (usage: ProviderTokenUsage) => void;
   /** Test seam: override delay scheduling (receives ms). */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -156,9 +158,18 @@ export function createRetryAdapter(
       // `RUN_STARTED` is emitted before the request goes out, so it says nothing about
       // whether the model is answering. Hold it back until something else arrives, or a
       // failure on the request itself could never be retried.
+      if (options.beforeAttempt && !(await options.beforeAttempt())) {
+        throw new AgentRuntimeError("Run spending limit reached", { retryable: false });
+      }
       const held: StreamChunk[] = [];
       let started: StreamChunk | undefined;
       const attemptAbort = new AbortController();
+      let settled = false;
+      const settle = (usage?: ProviderTokenUsage) => {
+        if (settled) return;
+        settled = true;
+        options.afterAttempt?.(usage);
+      };
       try {
         const chunks = withStallTimeout(
           modelAdapter.chatStream(
@@ -197,6 +208,8 @@ export function createRetryAdapter(
             committed = true;
             yield* held;
           }
+          // Release before the consumer starts tools (which can delegate).
+          if (chunk.type === "RUN_FINISHED") settle(chunkUsage(chunk));
           yield chunk;
         }
         // A stream that completed without emitting anything is still a
@@ -207,6 +220,7 @@ export function createRetryAdapter(
       } catch (error) {
         lastError = error;
         const attemptUsage = errorUsage(error);
+        settle(attemptUsage);
         if (attemptUsage) options.onAttemptUsage?.(attemptUsage);
         if (
           (error instanceof Error && error.name === "AbortError") ||
@@ -233,6 +247,8 @@ export function createRetryAdapter(
           random: options.random,
         });
         await sleep(delay, options.abortSignal);
+      } finally {
+        settle();
       }
     }
 

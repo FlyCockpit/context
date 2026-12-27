@@ -202,8 +202,21 @@ export const serverVars = {
   // appended. For the local fake OpenRouter server or a compatible gateway.
   // Production refuses a non-https value; the messages API needs the /v1.
   COCKPIT_CONTEXT_OPENROUTER_BASE_URL: httpUrl("COCKPIT_CONTEXT_OPENROUTER_BASE_URL").optional(),
-  // Per-run budgets for the explore agent. Helper budgets scale from these.
-  COCKPIT_CONTEXT_MAX_ITERATIONS: z.coerce.number().int().min(1).max(1000).default(100),
+  COCKPIT_CONTEXT_MAX_ITERATIONS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .transform((value) => value ?? null),
+  COCKPIT_CONTEXT_MAX_RUN_COST_USD: z.coerce
+    .number()
+    .min(0)
+    .max(Number.MAX_SAFE_INTEGER / 1e6)
+    .refine(
+      (value) => value === 0 || value >= 1e-6,
+      "Set at least one microdollar, or 0 to disable",
+    )
+    .default(5),
   COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS: z.coerce.number().int().min(10).max(86_400).default(600),
   // `delegate_explore` helpers per investigation (one question): how many run
   // at once, and how many it may start in total across all its calls. A
@@ -268,11 +281,15 @@ export const serverVars = {
   // without helpers or LSP, under these tighter caps. The model defaults to
   // the helper model (COCKPIT_CONTEXT_HELPER_MODEL, else COCKPIT_CONTEXT_MODEL)
   // in application code. Cache TTL 0 prunes a source as soon as its run ends.
-  // 15 iterations and 120 s are hard ceilings (the run engine clamps to them
-  // too): these variables can only lower them.
+  // The run engine also enforces the 120 s time ceiling.
   COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED: strictBooleanFlag(false),
   COCKPIT_CONTEXT_EPHEMERAL_MODEL: z.string().min(1).optional(),
-  COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS: z.coerce.number().int().min(1).max(15).default(15),
+  COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .optional()
+    .transform((value) => value ?? null),
   COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS: z.coerce.number().int().min(10).max(120).default(120),
   COCKPIT_CONTEXT_EPHEMERAL_CACHE_TTL_SECONDS: z.coerce
     .number()

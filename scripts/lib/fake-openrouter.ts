@@ -60,6 +60,7 @@ export type PlannedStep = { text: string; calls: PlannedCall[] };
 export type DelegateMode = "auto" | "always" | "never";
 
 export type FakeOpenRouterOptions = {
+  plan?: (analysis: Analysis) => PlannedStep & { cost?: number | null };
   /** Pause before each response starts (default 1500 ms). */
   stepDelayMs?: number;
   /** Pause between streamed chunks (default 30 ms). */
@@ -806,7 +807,7 @@ const sleep = (ms: number, signal: AbortSignal) =>
 
 const estimateTokens = (text: string) => Math.max(1, Math.ceil(text.length / 4));
 
-function usageFor(request: WireChatRequest, step: PlannedStep) {
+function usageFor(request: WireChatRequest, step: PlannedStep & { cost?: number | null }) {
   const prompt = estimateTokens(JSON.stringify(request.messages ?? []));
   const completion = estimateTokens(step.text + JSON.stringify(step.calls));
   // A few cached tokens after the first dispatch, as a prefix cache would give.
@@ -817,7 +818,10 @@ function usageFor(request: WireChatRequest, step: PlannedStep) {
     total_tokens: prompt + completion,
     prompt_tokens_details: { cached_tokens: cached },
     // $0.50 / M input, $2.00 / M output: small, realistic-looking numbers.
-    cost: Number(((prompt * 0.5 + completion * 2) / 1_000_000).toFixed(8)),
+    cost:
+      step.cost === null
+        ? undefined
+        : (step.cost ?? Number(((prompt * 0.5 + completion * 2) / 1_000_000).toFixed(8))),
   };
 }
 
@@ -885,7 +889,8 @@ export function createFakeOpenRouterServer(options: FakeOpenRouterOptions = {}):
         return;
       }
 
-      const step = planResponse(request, { delegate: options.delegate });
+      const step =
+        options.plan?.(analysis) ?? planResponse(request, { delegate: options.delegate });
       const model = request.model ?? "fake/model";
       log(
         `[fake-openrouter] ${analysis.mode} step ${analysis.planSteps}${analysis.newSteering.length > 0 ? " (steered)" : ""} → ${

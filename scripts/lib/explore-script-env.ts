@@ -7,7 +7,8 @@
  *   COCKPIT_CONTEXT_MODEL_API                         chat-completions (default) | responses | messages
  *   COCKPIT_CONTEXT_HELPER_MODEL                      defaults to the model
  *   COCKPIT_CONTEXT_OPENROUTER_BASE_URL               API root ending in /v1 (the fake server, a gateway)
- *   COCKPIT_CONTEXT_MAX_ITERATIONS                    positive integer
+ *   COCKPIT_CONTEXT_MAX_ITERATIONS                    optional positive integer
+ *   COCKPIT_CONTEXT_MAX_RUN_COST_USD                  default 5; 0 disables
  *   COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS               positive integer
  *   COCKPIT_CONTEXT_MAX_PARALLEL_HELPERS              positive integer
  *   COCKPIT_CONTEXT_MAX_HELPERS                       positive integer
@@ -27,6 +28,7 @@ export type ExploreScriptEnv = {
   api: ModelApi;
   helperModel?: string;
   baseUrl?: string;
+  maxRunCostUsd?: number;
   maxIterations?: number;
   timeoutSeconds?: number;
   maxParallelHelpers?: number;
@@ -59,6 +61,19 @@ export function readExploreScriptEnv(
   }
   const helperModel = env.COCKPIT_CONTEXT_HELPER_MODEL?.trim() || undefined;
   const baseUrl = env.COCKPIT_CONTEXT_OPENROUTER_BASE_URL?.trim() || undefined;
+  const rawCost = env.COCKPIT_CONTEXT_MAX_RUN_COST_USD?.trim();
+  const maxRunCostUsd = rawCost ? Number(rawCost) : undefined;
+  if (
+    maxRunCostUsd !== undefined &&
+    (!Number.isFinite(maxRunCostUsd) ||
+      maxRunCostUsd < 0 ||
+      maxRunCostUsd > Number.MAX_SAFE_INTEGER / 1e6)
+  ) {
+    return {
+      ok: false,
+      error: "COCKPIT_CONTEXT_MAX_RUN_COST_USD must be a nonnegative dollar amount.",
+    };
+  }
   const maxIterations = positiveInt(env.COCKPIT_CONTEXT_MAX_ITERATIONS);
   const timeoutSeconds = positiveInt(env.COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS);
   const maxParallelHelpers = positiveInt(env.COCKPIT_CONTEXT_MAX_PARALLEL_HELPERS);
@@ -71,6 +86,7 @@ export function readExploreScriptEnv(
       api,
       ...(helperModel ? { helperModel } : {}),
       ...(baseUrl ? { baseUrl } : {}),
+      ...(maxRunCostUsd !== undefined ? { maxRunCostUsd } : {}),
       ...(maxIterations !== undefined ? { maxIterations } : {}),
       ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
       ...(maxParallelHelpers !== undefined ? { maxParallelHelpers } : {}),

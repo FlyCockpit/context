@@ -44,7 +44,7 @@ describe("generateCheckoutSummary", () => {
 
     expect(runAgentLoop).toHaveBeenCalledOnce();
     const options = runAgentLoop.mock.calls[0]?.[0] as AgentLoopOptions;
-    expect(options.maxIterations).toBe(30);
+    expect(options.maxIterations).toBeNull();
     expect(options.timeoutMs).toBe(300_000);
     expect(options.tools.some((tool) => tool.name === "delegate_explore")).toBe(false);
     expect(options.systemPrompt).toContain("- Package: npm:sample-pkg");

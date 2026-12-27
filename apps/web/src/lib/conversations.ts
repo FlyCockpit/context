@@ -1041,6 +1041,8 @@ export function formatElapsed(ms: number): string {
 /** Stop reasons with their own copy (`dashboard:conversation.stopReasons.*`). */
 const KNOWN_STOP_REASONS = [
   "max-iterations",
+  "spending-limit",
+  "tool-loop",
   "output-truncated",
   "timeout",
   "aborted",

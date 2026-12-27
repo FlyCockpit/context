@@ -110,6 +110,8 @@ export const settingsRouter = {
       limits: {
         maxStorageGb: env.COCKPIT_CONTEXT_MAX_STORAGE_GB,
         maxIterations: env.COCKPIT_CONTEXT_MAX_ITERATIONS,
+        ephemeralMaxIterations: env.COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS,
+        maxRunCostUsd: env.COCKPIT_CONTEXT_MAX_RUN_COST_USD,
         runTimeoutSeconds: env.COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS,
         modelStallSeconds: env.COCKPIT_CONTEXT_MODEL_STALL_SECONDS,
         /** Effective (clamped to `maxHelpers`). */

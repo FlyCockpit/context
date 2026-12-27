@@ -69,6 +69,7 @@ export function answerModelIdentity(
     | "modelApi"
     | "baseUrl"
     | "maxIterations"
+    | "maxRunCostUsd"
     | "runTimeoutMs"
     | "maxParallelHelpers"
     | "maxHelpers"
@@ -80,6 +81,7 @@ export function answerModelIdentity(
     config.modelApi,
     config.baseUrl ?? null,
     config.maxIterations,
+    config.maxRunCostUsd,
     config.runTimeoutMs,
     config.maxParallelHelpers,
     config.maxHelpers,

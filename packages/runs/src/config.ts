@@ -25,8 +25,10 @@ export interface RunConfig {
   /** COCKPIT_CONTEXT_MAX_HELPERS: helpers one investigation may start across all its `delegate_explore` calls. */
   maxHelpers: number;
   /** COCKPIT_CONTEXT_MAX_ITERATIONS. */
-  maxIterations: number;
-  /** COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS in ms; also the checkout lease length. */
+  maxIterations: number | null;
+  /** Shared by the main model, helpers and synthesis; zero disables the check. */
+  maxRunCostUsd: number;
+  /** COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS in ms; also determines the checkout lease length. */
   runTimeoutMs: number;
   /** COCKPIT_CONTEXT_MODEL_STALL_SECONDS in ms: longest a model request may send nothing. */
   modelStallTimeoutMs: number;
@@ -57,8 +59,8 @@ export interface RunConfig {
   ephemeralEnabled?: boolean;
   /** COCKPIT_CONTEXT_EPHEMERAL_MODEL; omitted = the helper model. */
   ephemeralModel?: string;
-  /** COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS (default 15). */
-  ephemeralMaxIterations?: number;
+  /** COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS (unset = unlimited). */
+  ephemeralMaxIterations?: number | null;
   /** COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS in ms (default 120 s). */
   ephemeralTimeoutMs?: number;
   /** COCKPIT_CONTEXT_EPHEMERAL_CACHE_TTL_SECONDS in ms: how long a fetched source outlives its last run. */
@@ -75,6 +77,7 @@ export function loadRunConfig(): RunConfig {
     maxParallelHelpers: COCKPIT_CONTEXT_MAX_PARALLEL_HELPERS,
     maxHelpers: env.COCKPIT_CONTEXT_MAX_HELPERS,
     maxIterations: env.COCKPIT_CONTEXT_MAX_ITERATIONS,
+    maxRunCostUsd: env.COCKPIT_CONTEXT_MAX_RUN_COST_USD,
     runTimeoutMs: env.COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS * 1_000,
     modelStallTimeoutMs: env.COCKPIT_CONTEXT_MODEL_STALL_SECONDS * 1_000,
     maxConcurrentRuns: env.COCKPIT_CONTEXT_MAX_CONCURRENT_RUNS,

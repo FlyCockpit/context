@@ -303,6 +303,28 @@ describe("createRetryAdapter — RUN_ERROR chunks", () => {
     expect(chunks.map((chunk) => chunk.type)).toEqual(["RUN_FINISHED"]);
   });
 
+  it("settles a charged failure before asking for permission to retry", async () => {
+    const calls = vi.fn();
+    const primary = makeAdapter("p", async function* () {
+      calls();
+      yield {
+        type: "RUN_ERROR",
+        message: "busy",
+        rawEvent: { code: 503 },
+        usage: { promptTokens: 1, completionTokens: 1, cost: 1 },
+      } as unknown as StreamChunk;
+    });
+    const settled = vi.fn();
+    const adapter = createRetryAdapter(primary, {
+      beforeAttempt: async () => !settled.mock.calls.length,
+      afterAttempt: settled,
+      sleep: async () => {},
+    });
+    await expect(drain(adapter)).rejects.toThrow(/spending limit/i);
+    expect(calls).toHaveBeenCalledOnce();
+    expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cost: 1 }));
+  });
+
   it("reports the usage of a failed attempt, both a retried one and a final one", async () => {
     const reported: unknown[] = [];
     let calls = 0;

@@ -160,6 +160,7 @@
       "operatorName": "Operator name",
       "operatorContact": "Operator contact email",
       "operatorMissing": "Set both so the privacy notice names the operator and gives an address for privacy requests. Until then it says they have not been published.",
+      "noLimit": "No limit",
       "limitsTitle": "Limits",
       "limitsDescription": "The effective values, including defaults. Change them in the server environment and restart.",
       "gigabytes": "{{value}} GB (decimal, {{bytes}} bytes)",
@@ -230,6 +231,8 @@
       },
       "limits": {
         "maxStorage": "Storage cap",
+        "ephemeralMaxIterations": "Steps per ephemeral query",
+        "maxRunCostUsd": "Spending per investigation, including helpers",
         "maxIterations": "Steps per run",
         "runTimeout": "Run time limit",
         "modelStall": "Give up on a silent model request after",

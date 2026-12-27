@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
+import path from "node:path";
 import { test } from "node:test";
+import {
+  type ExploreAgentOptions,
+  generateCheckoutSummary,
+  runExploreAgent,
+} from "../../packages/explore/src/index.ts";
 
 import {
   analyzeRequest,
   createFakeOpenRouterServer,
   FAKE_ERROR_TRIGGER,
+  type FakeOpenRouterOptions,
   keywordOf,
   planResponse,
   STEERING_ECHO_PREFIX,
@@ -296,8 +303,11 @@ test("keywordOf prefers code spans and identifiers over plain words", () => {
 // HTTP
 // ---------------------------------------------------------------------------
 
-async function withServer(fn: (base: string) => Promise<void>): Promise<void> {
-  const server = createFakeOpenRouterServer({ stepDelayMs: 0, chunkDelayMs: 0 });
+async function withServer(
+  fn: (base: string) => Promise<void>,
+  plan?: FakeOpenRouterOptions["plan"],
+): Promise<void> {
+  const server = createFakeOpenRouterServer({ plan, stepDelayMs: 0, chunkDelayMs: 0 });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
   try {
@@ -427,4 +437,217 @@ test("the server refuses a missing bearer token and fakes an outage on request",
     const missing = await fetch(`${base}/embeddings`, { method: "POST" });
     assert.equal(missing.status, 404);
   });
+});
+
+const investigate = (baseUrl: string, options: Partial<ExploreAgentOptions> = {}) =>
+  runExploreAgent({
+    root: path.resolve(import.meta.dirname, "../../packages/explore/fixtures/sample-pkg"),
+    apiKey: "fake",
+    model: "fake/model",
+    baseUrl,
+    question: "Where is greet?",
+    repoMap: false,
+    ...options,
+  });
+
+const search = (step: number, cost: number | null) => ({
+  text: "Searching",
+  calls: [{ name: "glob", args: { pattern: `**/file${step}.ts` } }],
+  cost,
+});
+
+const delegate = {
+  text: "Investigate",
+  calls: [
+    {
+      name: "delegate_explore",
+      args: { agents: ["docs", "code"].map((focus) => ({ focus, question: "Find greet." })) },
+    },
+  ],
+  cost: 0.1,
+};
+
+test("a main run can finish after 100 steps and helpers after six", async () => {
+  await withServer(
+    async (base) => {
+      const result = await investigate(base);
+      assert.equal(result.stopReason, "completed");
+      assert.equal(result.iterations, 102);
+      assert.deepEqual(
+        result.helperRuns.map((run) => run.iterations),
+        [8, 8],
+      );
+      assert.equal(result.answer, "done");
+    },
+    ({ mode, planSteps }) => {
+      if (mode === "master" && planSteps === 0) return delegate;
+      if (planSteps < (mode === "helper" ? 7 : 101)) return search(planSteps, 0.001);
+      return { text: "done", calls: [], cost: 0.001 };
+    },
+  );
+});
+
+test("an explicit step cap still uses the final turn and records its cost stop", async () => {
+  const modes: string[] = [];
+  await withServer(
+    async (base) => {
+      const result = await investigate(base, { maxIterations: 2, maxRunCostUsd: 1 });
+      assert.equal(result.stopReason, "spending-limit");
+      assert.match(result.answer, /spending limit/i);
+      assert.match(result.answer, /findings/);
+      assert.deepEqual(modes, ["master", "master", "synthesis"]);
+      assert.equal(result.usage.costUsd, 1);
+    },
+    ({ mode, planSteps }) => {
+      modes.push(mode);
+      return mode === "synthesis"
+        ? { text: "findings", calls: [], cost: 0.5 }
+        : search(planSteps, 0.25);
+    },
+  );
+});
+
+for (const cost of [0.3, 1, 1.5]) {
+  test(`reserve synthesis or stop at the hard limit with $${cost} calls`, async () => {
+    const modes: string[] = [];
+    await withServer(
+      async (base) => {
+        const result = await investigate(base, { maxRunCostUsd: 1 });
+        assert.equal(result.stopReason, "spending-limit");
+        assert.match(result.answer, /spending limit/i);
+        assert.deepEqual(
+          modes,
+          cost === 0.3 ? ["master", "master", "master", "synthesis"] : ["master"],
+        );
+        if (cost === 0.3) assert.match(result.answer, /findings/);
+        else assert.equal(result.forcedFinal, false);
+      },
+      ({ mode, planSteps }) => {
+        modes.push(mode);
+        return mode === "synthesis"
+          ? { text: "findings", calls: [], cost: 0.1 }
+          : planSteps < 5
+            ? search(planSteps, cost)
+            : { text: "past budget", calls: [], cost };
+      },
+    );
+  });
+}
+
+test("parallel helpers share the main budget and leave only main synthesis", async () => {
+  const modes: string[] = [];
+  await withServer(
+    async (base) => {
+      const result = await investigate(base, { maxRunCostUsd: 1 });
+      assert.equal(result.stopReason, "spending-limit");
+      assert.deepEqual(modes, ["master", "helper", "helper", "synthesis"]);
+      assert.match(result.answer, /findings/);
+      assert.equal(result.usage.costUsd, 1);
+    },
+    ({ mode, planSteps }) => {
+      modes.push(mode);
+      if (mode === "master" && !planSteps) return delegate;
+      if (mode === "helper" && planSteps < 3) return search(planSteps, 0.4);
+      return { text: "findings", calls: [], cost: 0.1 };
+    },
+  );
+});
+
+for (const cost of [null, 6]) {
+  test(
+    cost === null ? "unpriced calls remain visible" : "zero disables spending checks",
+    async () => {
+      await withServer(
+        async (base) => {
+          const result = await investigate(base, { maxRunCostUsd: cost === null ? 1 : 0 });
+          assert.equal(result.stopReason, "completed");
+          assert.equal(result.answer, "done");
+          if (cost === null) assert.equal(result.usage.unpricedCalls, 3);
+        },
+        ({ planSteps }) =>
+          planSteps < 2 ? search(planSteps, cost) : { text: "done", calls: [], cost },
+      );
+    },
+  );
+}
+
+test("an unlimited loop still stops repeating identical work", async () => {
+  await withServer(
+    async (base) => {
+      const result = await investigate(base, { maxRunCostUsd: 0, maxIterations: null });
+      assert.ok(result.iterations < 15);
+      assert.equal(result.stopReason, "tool-loop");
+      assert.equal(result.forcedFinal, true);
+    },
+    ({ mode, planSteps }) =>
+      mode === "synthesis" || planSteps >= 16 ? { text: "done", calls: [] } : search(1, null),
+  );
+});
+
+test("a checkout summary can finish beyond 30 steps", async () => {
+  await withServer(
+    async (baseUrl) => {
+      const result = await generateCheckoutSummary({
+        root: path.resolve(import.meta.dirname, "../../packages/explore/fixtures/sample-pkg"),
+        apiKey: "fake",
+        model: "fake/model",
+        baseUrl,
+        repoMap: false,
+        package: { identifier: "sample-pkg" },
+      });
+      assert.equal(result.summary, "summary");
+      assert.equal(result.iterations, 32);
+    },
+    ({ planSteps }) =>
+      planSteps < 31 ? search(planSteps, 0) : { text: "summary", calls: [], cost: 0 },
+  );
+});
+
+test("ephemeral runs can exceed 15 steps and synthesize within the original deadline on a cost stop", async () => {
+  await withServer(
+    async (base) => {
+      const result = await investigate(base, {
+        forceFinalAnswer: false,
+        allowDelegation: false,
+        maxRunCostUsd: 1,
+      });
+      assert.equal(result.stopReason, "spending-limit");
+      assert.equal(result.iterations, 19);
+      assert.match(result.answer, /findings/);
+    },
+    ({ mode, planSteps }) =>
+      mode === "synthesis" || planSteps >= 20
+        ? { text: "findings", calls: [], cost: 0.1 }
+        : search(planSteps, 0.05),
+  );
+});
+
+test("varied unpriced work still hits the clock and can report findings", async () => {
+  await withServer(
+    async (base) => {
+      const result = await investigate(base, { timeoutMs: 200, synthesisTimeoutMs: 2000 });
+      assert.equal(result.stopReason, "timeout");
+      assert.ok(result.iterations >= 1);
+      assert.match(result.answer, /findings/);
+    },
+    ({ mode, planSteps }) =>
+      mode === "synthesis" || planSteps > 120
+        ? { text: "findings", calls: [], cost: null }
+        : search(planSteps, null),
+  );
+});
+
+test("varied work also stops on price with no step limit", async () => {
+  await withServer(
+    async (base) => {
+      const result = await investigate(base);
+      assert.equal(result.stopReason, "spending-limit");
+      assert.equal(result.iterations, 10);
+      assert.match(result.answer, /findings/);
+    },
+    ({ mode, planSteps }) =>
+      mode === "synthesis" || planSteps > 15
+        ? { text: "findings", calls: [], cost: 0.25 }
+        : search(planSteps, 0.5),
+  );
 });

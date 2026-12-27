@@ -822,6 +822,8 @@
     },
     "stopReasons": {
       "max-iterations": "It reached its step limit before finishing.",
+      "spending-limit": "The spending limit ended the investigation.",
+      "tool-loop": "The model kept repeating the same work.",
       "output-truncated": "The model’s reply was cut off.",
       "timeout": "It ran out of time.",
       "aborted": "It was stopped before it finished.",

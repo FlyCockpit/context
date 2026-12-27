@@ -153,6 +153,7 @@
       "operatorName": "Nombre del operador",
       "operatorContact": "Correo de contacto del operador",
       "operatorMissing": "Configura ambos para que el aviso de privacidad nombre al operador y dé una dirección para solicitudes de privacidad. Mientras tanto, dice que no se han publicado.",
+      "noLimit": "Sin límite",
       "limitsTitle": "Límites",
       "limitsDescription": "Los valores efectivos, incluidos los predeterminados. Cámbialos en el entorno del servidor y reinicia.",
       "gigabytes": "{{value}} GB (sistema decimal, {{bytes}} bytes)",
@@ -223,6 +224,8 @@
       },
       "limits": {
         "maxStorage": "Límite de almacenamiento",
+        "ephemeralMaxIterations": "Pasos por consulta temporal",
+        "maxRunCostUsd": "Gasto por investigación, incluidos los asistentes",
         "maxIterations": "Pasos por ejecución",
         "runTimeout": "Tiempo máximo por ejecución",
         "modelStall": "Abandonar una solicitud al modelo sin respuesta después de",

@@ -40,13 +40,15 @@ export const runAgentLoop = async (options: AgentLoopOptions): Promise<AgentLoop
     const result = await executeTanstackLoop(options, abortController);
     // Precedence: a wall-clock stop and a truncated final turn are both more
     // actionable than "ran out of iterations", and none of the three is a success.
-    const stopReason: AgentStopReason = result.timedOut
-      ? "timeout"
-      : result.outputTruncated
-        ? "output-truncated"
-        : result.hitIterationLimit
-          ? "max-iterations"
-          : "completed";
+    const stopReason: AgentStopReason =
+      result.limitReason ??
+      (result.timedOut
+        ? "timeout"
+        : result.outputTruncated
+          ? "output-truncated"
+          : result.hitIterationLimit
+            ? "max-iterations"
+            : "completed");
     return {
       messages: result.messages,
       usage: result.usage,

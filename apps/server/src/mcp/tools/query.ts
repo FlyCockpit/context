@@ -422,6 +422,8 @@ async function waitWithProgress(
 }
 
 const STOP_MESSAGES: Record<string, string> = {
+  "spending-limit": "The spending limit ended the investigation.",
+  "tool-loop": "The model repeated the same tool calls without making progress.",
   "model-error": "The investigation failed: the model provider returned an error.",
   "checkout-failed": "The investigation failed: the dependency's checkout could not be prepared.",
   "engine-error": "The investigation failed on the Cockpit Context server.",

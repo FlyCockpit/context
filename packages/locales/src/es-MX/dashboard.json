@@ -822,6 +822,8 @@
     },
     "stopReasons": {
       "max-iterations": "Llegó a su límite de pasos antes de terminar.",
+      "spending-limit": "La investigación terminó al alcanzar el límite de gasto.",
+      "tool-loop": "El modelo siguió repitiendo el mismo trabajo.",
       "output-truncated": "La respuesta del modelo se cortó.",
       "timeout": "Se quedó sin tiempo.",
       "aborted": "Se detuvo antes de terminar.",

@@ -521,6 +521,8 @@ function LimitsCard({ limits }: { limits: RuntimeConfig["limits"] }) {
   const { t, i18n } = useTranslation("admin");
   const number = (value: number) => new Intl.NumberFormat(i18n.language).format(value);
   const seconds = (value: number) => formatSeconds(value, i18n.language);
+  const unlimited = t("settings.runtime.noLimit");
+  const steps = (value: number | null) => (value === null ? unlimited : number(value));
   const rows: Array<{ key: string; envName: string; value: string }> = [
     {
       key: "maxStorage",
@@ -534,7 +536,24 @@ function LimitsCard({ limits }: { limits: RuntimeConfig["limits"] }) {
     {
       key: "maxIterations",
       envName: "COCKPIT_CONTEXT_MAX_ITERATIONS",
-      value: number(limits.maxIterations),
+      value: steps(limits.maxIterations),
+    },
+    {
+      key: "ephemeralMaxIterations",
+      envName: "COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS",
+      value: steps(limits.ephemeralMaxIterations),
+    },
+    {
+      key: "maxRunCostUsd",
+      envName: "COCKPIT_CONTEXT_MAX_RUN_COST_USD",
+      value:
+        limits.maxRunCostUsd === 0
+          ? unlimited
+          : new Intl.NumberFormat(i18n.language, {
+              style: "currency",
+              currency: "USD",
+              maximumFractionDigits: 6,
+            }).format(limits.maxRunCostUsd),
     },
     {
       key: "runTimeout",

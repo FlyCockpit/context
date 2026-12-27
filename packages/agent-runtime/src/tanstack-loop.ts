@@ -32,6 +32,7 @@ export interface TanstackLoopResult {
   messages: AgentMessage[];
   usage: AgentUsage;
   hitIterationLimit: boolean;
+  limitReason?: "spending-limit" | "tool-loop";
   /**
    * The model's output hit the token ceiling (any provider spelling of `length`), so its
    * final message — plausibly a long tool call — was cut off mid-stream. Never a clean
@@ -201,6 +202,11 @@ export const executeTanstackLoop = async (
   /** Steering taken after a final turn, carried into the extra dispatch it causes. */
   let carriedSteering: AgentMessage[] = [];
 
+  const { budget, finalAnswer = false } = options;
+  let limitReason: TanstackLoopResult["limitReason"];
+  let previousBlocked = false;
+  let blockedCalls = 0;
+  let toolCalls = 0;
   const loopGuard = new LoopGuard(options.loopGuardThreshold);
   const allToolNames = runtimeTools.map((tool) => tool.name);
 
@@ -210,8 +216,11 @@ export const executeTanstackLoop = async (
       description: tool.description,
       inputSchema: tool.inputSchema,
     }).server(async (input) => {
+      if (budget?.reached(finalAnswer)) return "Spending limit reached.";
+      toolCalls++;
       const guarded = loopGuard.check(tool.name, input, allToolNames);
       if (guarded !== null) {
+        blockedCalls++;
         return guarded;
       }
       try {
@@ -253,7 +262,22 @@ export const executeTanstackLoop = async (
   const model = options.model.model;
   /** Set for the dispatch in flight: takes the usage a failed attempt reported. */
   let recordFailedAttempt: ((attemptUsage: ProviderTokenUsage) => void) | undefined;
+  let wireCost: (() => number | undefined) | undefined;
   const adapter = createRetryAdapter(modelAdapter, {
+    ...(budget
+      ? {
+          beforeAttempt: async () => {
+            const admitted = await budget.acquire(finalAnswer, abortController.signal);
+            if (!admitted) limitReason = "spending-limit";
+            return admitted;
+          },
+          afterAttempt: (tokens?: ProviderTokenUsage) => {
+            const reported =
+              tokens && numericField(tokens as unknown as Record<string, unknown>, ["cost"]);
+            budget.settle(reported ?? wireCost?.());
+          },
+        }
+      : {}),
     stallTimeoutMs: options.model.stallTimeoutMs,
     abortSignal: abortController.signal,
     onAttemptUsage: (attemptUsage) => recordFailedAttempt?.(attemptUsage),
@@ -280,6 +304,12 @@ export const executeTanstackLoop = async (
         break;
       }
 
+      if (budget?.reached(finalAnswer)) {
+        limitReason = "spending-limit";
+        break;
+      }
+      blockedCalls = 0;
+      toolCalls = 0;
       // Steering lands right before the dispatch, so the model reads it at its next
       // step. The messages are announced at once: they are turns like any other.
       const steering = carriedSteering.length > 0 ? carriedSteering : takeSteering();
@@ -326,6 +356,7 @@ export const executeTanstackLoop = async (
 
       // Reads the wire usage alongside the adapter, for the fields it drops (raw-usage.ts).
       const usageTap = createUsageTap();
+      wireCost = () => usageTap.latest()?.costUsd;
       /** Attempts of this dispatch whose reported usage was counted (finished or failed). */
       let attemptsWithUsage = 0;
       let dispatchSettled = false;
@@ -484,6 +515,7 @@ export const executeTanstackLoop = async (
         // Never let the accounting hook mask the dispatch's own error.
         await settleDispatchUsage().catch(() => {});
         if (fatalError) throw fatalError;
+        if (limitReason) break;
         throw error;
       }
       await settleDispatchUsage();
@@ -494,6 +526,20 @@ export const executeTanstackLoop = async (
       // Announce completed turns, including truncated ones. A mid-stream error
       // propagates before this point and leaves the partial text out of turn history.
       await announceTurns(currentMessages);
+
+      if (budget?.reached(finalAnswer)) {
+        limitReason = "spending-limit";
+        break;
+      }
+      // Give the model one turn to act on the guard's feedback. Stop if it
+      // spends another full turn asking only for blocked work.
+      if (toolCalls > 0 && blockedCalls === toolCalls) {
+        if (previousBlocked) {
+          limitReason = "tool-loop";
+          break;
+        }
+        previousBlocked = true;
+      } else previousBlocked = false;
 
       // A truncated turn is never a reason to dispatch again: whatever the model was
       // emitting (very plausibly a long tool call) is incomplete, and the caller must be
@@ -517,6 +563,7 @@ export const executeTanstackLoop = async (
     return {
       messages: currentMessages,
       usage,
+      ...(limitReason ? { limitReason } : {}),
       hitIterationLimit:
         !outputTruncated &&
         !timedOut &&

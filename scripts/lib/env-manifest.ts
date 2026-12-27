@@ -727,10 +727,21 @@ export const ENV_VARS: EnvVar[] = [
   {
     key: "COCKPIT_CONTEXT_MAX_ITERATIONS",
     group: "agent",
+    source: "manual",
+    hidden: true,
+    hint: "Optional positive step limit per main run. Helpers and summaries scale from it. Unset = no limit.",
+  },
+  {
+    key: "COCKPIT_CONTEXT_MAX_RUN_COST_USD",
+    group: "agent",
     source: "default",
-    default: "100",
+    default: "5",
     advanced: true,
-    hint: "Agent-loop iteration cap per main run; helper budgets scale from it.",
+    comment: [
+      "USD per investigation including helpers and final answer (0 = off). Requires provider prices.",
+      "No step limit by default. To opt in, set COCKPIT_CONTEXT_MAX_ITERATIONS or",
+      "COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS to a positive integer.",
+    ],
   },
   {
     key: "COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS",
@@ -738,7 +749,7 @@ export const ENV_VARS: EnvVar[] = [
     source: "default",
     default: "600",
     advanced: true,
-    hint: "Wall-clock cap per run (and the checkout-lease length). The agent writes a final summary when it runs out.",
+    hint: "Investigation timeout in seconds; also sets the checkout lease. Final synthesis gets separate time.",
   },
   {
     key: "COCKPIT_CONTEXT_MAX_PARALLEL_HELPERS",
@@ -847,10 +858,9 @@ export const ENV_VARS: EnvVar[] = [
   {
     key: "COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS",
     group: "agent",
-    source: "default",
-    default: "15",
+    source: "manual",
     hidden: true,
-    hint: "Agent steps one ephemeral query may take (1-15; 15 is a hard ceiling).",
+    hint: "Optional positive step limit for ephemeral queries. Unset = no limit.",
   },
   {
     key: "COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS",

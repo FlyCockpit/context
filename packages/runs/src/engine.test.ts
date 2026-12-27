@@ -40,6 +40,7 @@ const config: RunConfig = {
   modelApi: "responses",
   baseUrl: "http://localhost:4010/api/v1",
   maxIterations: 100,
+  maxRunCostUsd: 1.25,
   runTimeoutMs: 600_000,
   maxParallelHelpers: 4,
   maxHelpers: 7,
@@ -312,6 +313,7 @@ describe("createRunEngine", () => {
         baseUrl: "http://localhost:4010/api/v1",
         stallTimeoutMs: 90_000,
         maxIterations: 100,
+        maxRunCostUsd: 1.25,
         timeoutMs: 600_000,
         maxParallelHelpers: 4,
         maxHelpers: 7,
@@ -2441,6 +2443,7 @@ describe("createRunEngine", () => {
       expect(summarize).toHaveBeenCalledWith(
         expect.objectContaining({
           maxIterations: 30,
+          maxRunCostUsd: 1.25,
           timeoutMs: 300_000,
           // The repository's identity, never the requester's package identifier.
           package: { identifier: "git:example.com/repo1", commit: SHA },
@@ -3899,16 +3902,29 @@ describe("startEphemeralConversation", () => {
     expect(acquire).not.toHaveBeenCalled();
   });
 
-  it("clamps iterations and timeout to the 15 / 120 s ceilings, whatever the config says", async () => {
+  it("uses the same investigation budget and no step cap on default ephemeral runs", async () => {
+    const engine = ephemeralEngine({
+      config: { ...ephemeralConfig, ephemeralMaxIterations: null },
+    });
+    const started = await engine.startEphemeralConversation(ASK);
+    await engine.waitForRun({ ownerId: OWNER, runId: started.runId, timeoutMs: 5000 });
+    expect(exploreRun.mock.calls[0]?.[0]).toMatchObject({
+      maxIterations: null,
+      maxRunCostUsd: 1.25,
+      timeoutMs: 120000,
+    });
+  });
+
+  it("honors explicit step limits above 15 and clamps time to 120 s", async () => {
     const engine = ephemeralEngine({
       config: { ...ephemeralConfig, ephemeralMaxIterations: 40, ephemeralTimeoutMs: 600_000 },
     });
     const started = await engine.startEphemeralConversation(ASK);
     await engine.waitForRun({ ownerId: OWNER, runId: started.runId, timeoutMs: 5_000 });
-    expect(exploreRun.mock.calls[0]?.[0]).toMatchObject({ maxIterations: 15, timeoutMs: 120_000 });
+    expect(exploreRun.mock.calls[0]?.[0]).toMatchObject({ maxIterations: 40, timeoutMs: 120_000 });
   });
 
-  it("keeps lower configured caps, and the ceilings when the config leaves them out", async () => {
+  it("uses the configured steps and defaults to a deadline alone when omitted", async () => {
     const lower = ephemeralEngine({
       config: { ...ephemeralConfig, ephemeralMaxIterations: 5, ephemeralTimeoutMs: 30_000 },
     });
@@ -3919,7 +3935,10 @@ describe("startEphemeralConversation", () => {
     const unset = ephemeralEngine({ config: bare });
     const second = await unset.startEphemeralConversation(ASK);
     await unset.waitForRun({ ownerId: OWNER, runId: second.runId, timeoutMs: 5_000 });
-    expect(exploreRun.mock.calls[1]?.[0]).toMatchObject({ maxIterations: 15, timeoutMs: 120_000 });
+    expect(exploreRun.mock.calls[1]?.[0]).toMatchObject({
+      maxIterations: null,
+      timeoutMs: 120_000,
+    });
   });
 
   describe("admission before fetching", () => {

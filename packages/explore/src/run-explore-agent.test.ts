@@ -518,7 +518,7 @@ describe("delegate_explore helpers", () => {
     for (const call of helperCalls) {
       expect(call.model.model).toBe("vendor/small-model");
       expect(call.maxIterations).toBe(budgets.helperMaxIterations);
-      expect(call.maxIterations).toBe(6);
+      expect(call.maxIterations).toBeNull();
       expect(call.timeoutMs).toBe(90_000);
       expect(call.deadlineAt).toEqual(expect.any(Number));
       expect(call.cacheKey).toBe("run-1:helper");
@@ -880,12 +880,12 @@ describe("delegate_explore helpers", () => {
 describe("deriveExploreBudgets", () => {
   it("derives the expected budgets at the env defaults", () => {
     expect(deriveExploreBudgets()).toEqual({
-      maxIterations: 100,
+      maxIterations: null,
       timeoutMs: 600_000,
-      helperMaxIterations: 6,
+      helperMaxIterations: null,
       helperTimeoutMs: 90_000,
       synthesisTimeoutMs: 90_000,
-      summaryMaxIterations: 30,
+      summaryMaxIterations: null,
       summaryTimeoutMs: 300_000,
     });
   });

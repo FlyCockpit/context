@@ -55,7 +55,9 @@ vi.mock("@cockpit-context/runs", () => ({ getLspStatus: () => lspStatus.value })
 const DEFAULT_LIMITS = {
   COCKPIT_CONTEXT_MODEL_API: "chat-completions",
   COCKPIT_CONTEXT_MAX_STORAGE_GB: 20,
-  COCKPIT_CONTEXT_MAX_ITERATIONS: 100,
+  COCKPIT_CONTEXT_MAX_ITERATIONS: null,
+  COCKPIT_CONTEXT_MAX_RUN_COST_USD: 5,
+  COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS: null,
   COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS: 600,
   COCKPIT_CONTEXT_MODEL_STALL_SECONDS: 90,
   COCKPIT_CONTEXT_MAX_PARALLEL_HELPERS: 5,
@@ -201,6 +203,8 @@ describe("settingsRouter", () => {
         limits: {
           maxStorageGb: 20,
           maxIterations: 42,
+          maxRunCostUsd: 5,
+          ephemeralMaxIterations: null,
           runTimeoutSeconds: 600,
           modelStallSeconds: 90,
           maxParallelHelpers: 4,

@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import type { RunBudget } from "./run-budget";
 
 export type AgentMessagePart =
   | { type: "text"; content: string; metadata?: unknown }
@@ -153,6 +154,9 @@ export interface AgentLoopOptions {
    * that pass `null` should pass a `timeoutMs`/`deadlineAt` too.
    */
   maxIterations: number | null;
+  /** Shared by every loop in this investigation. Only master synthesis may use the reserve. */
+  budget?: RunBudget;
+  finalAnswer?: boolean;
   /**
    * Ceiling on tokens the model may emit per turn, forwarded to the provider.
    * Defaults to {@link DEFAULT_MAX_OUTPUT_TOKENS}; pass `null` to fall back to the
@@ -267,11 +271,15 @@ export interface AgentLoopOptions {
  * - `output-truncated` — the model's output hit the token ceiling, so its final
  *   message (very plausibly a long tool call) was cut off. Incomplete, and the work
  *   it was describing may have been silently dropped. Never treat as success.
+ * - `spending-limit` — the shared model budget was exhausted.
+ * - `tool-loop` — an entire turn repeated already blocked work.
  * - `timeout` — the wall-clock deadline elapsed. Incomplete.
  * - `aborted` — the caller's `abortSignal` fired (run cancelled).
  */
 export type AgentStopReason =
   | "completed"
+  | "spending-limit"
+  | "tool-loop"
   | "max-iterations"
   | "output-truncated"
   | "timeout"

@@ -20,6 +20,7 @@ export { AgentRuntimeError, FatalToolError } from "./errors";
 export { runAgentLoop } from "./loop";
 export { DEFAULT_LOOP_GUARD_THRESHOLD, LoopGuard } from "./loop-guard";
 export { DEFAULT_MAX_ATTEMPTS, isTransientModelError } from "./retry";
+export { RunBudget } from "./run-budget";
 export { assertPortableJsonToolSchema, assertPortableToolSchema } from "./tool-schemas";
 export {
   buildRetrieveToolResultTool,

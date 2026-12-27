@@ -57,6 +57,7 @@ const keyInput = {
     helperModel: "vendor/helper",
     modelApi: "responses",
     baseUrl: undefined,
+    maxRunCostUsd: 5,
     maxIterations: 100,
     runTimeoutMs: 600_000,
     maxParallelHelpers: 5,
@@ -145,6 +146,7 @@ describe("answerModelIdentity", () => {
       helperModel: "vendor/helper",
       modelApi: "responses" as const,
       baseUrl: undefined,
+      maxRunCostUsd: 5,
       maxIterations: 100,
       runTimeoutMs: 600_000,
       maxParallelHelpers: 5,
@@ -152,6 +154,7 @@ describe("answerModelIdentity", () => {
     };
     const identity = answerModelIdentity(config);
     expect(answerModelIdentity({ ...config })).toBe(identity);
+    expect(answerModelIdentity({ ...config, maxRunCostUsd: 0 })).not.toBe(identity);
     expect(answerModelIdentity({ ...config, maxParallelHelpers: 3 })).not.toBe(identity);
     expect(answerModelIdentity({ ...config, maxHelpers: 20 })).not.toBe(identity);
   });

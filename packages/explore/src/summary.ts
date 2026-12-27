@@ -28,8 +28,8 @@ export type CheckoutSummaryOptions = Omit<
   "question" | "history" | "overview" | "overviewSource" | "takeSteeringMessages" | "package"
 > & {
   package: ExplorePackageInfo;
-  /** Iteration budget; defaults to `deriveExploreBudgets().summaryMaxIterations` (30). */
-  maxIterations?: number;
+  /** Iteration budget; defaults to `deriveExploreBudgets().summaryMaxIterations` (unlimited). */
+  maxIterations?: number | null;
   /** Wall-clock budget; defaults to `deriveExploreBudgets().summaryTimeoutMs` (300 s). */
   timeoutMs?: number;
 };

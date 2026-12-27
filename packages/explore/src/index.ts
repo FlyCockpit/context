@@ -49,6 +49,7 @@ export { formatRepoMapForPrompt, generateRepoMap, type RepoMap } from "./repo-ma
 export { exploreGrep, findRipgrepOnPath, type RipgrepSetting } from "./ripgrep";
 export {
   DEFAULT_MAX_ITERATIONS,
+  DEFAULT_MAX_RUN_COST_USD,
   DEFAULT_RUN_TIMEOUT_MS,
   deriveExploreBudgets,
   ExploreAgentError,

@@ -277,7 +277,10 @@ Landlock ABI 4+ provides the required network restrictions. Leave `COCKPIT_CONTE
 | `COCKPIT_CONTEXT_MAX_CONCURRENT_RUNS` | 4 globally |
 | `COCKPIT_CONTEXT_MAX_CONCURRENT_RUNS_PER_USER` | 3 main runs per user |
 | `COCKPIT_CONTEXT_MAX_QUEUED_RUNS_PER_USER` | 20 waiting main runs per user, then `BUSY` (0 = unlimited) |
-| `COCKPIT_CONTEXT_MAX_ITERATIONS` / `COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS` | 100 iterations / 600 seconds |
+| `COCKPIT_CONTEXT_MAX_RUN_COST_USD` | 5 USD per investigation, including all helpers, retries and synthesis. Set 0 to disable. Each follow-up and each checkout summary has a fresh budget. |
+| `COCKPIT_CONTEXT_MAX_ITERATIONS` | No limit. A positive integer limits main steps. Helpers get 6% (minimum 2), summaries 30% (minimum 5), rounded and capped at the configured count. |
+| `COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS` | No limit. Set a positive integer for ephemeral queries independently. |
+| `COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS` / `COCKPIT_CONTEXT_EPHEMERAL_TIMEOUT_SECONDS` | 600 seconds / 120 seconds. Helpers get 15% of the main time (at least 10 seconds) within its deadline. Summaries get half (at least 10 seconds). |
 | `COCKPIT_CONTEXT_MAX_PARALLEL_HELPERS` / `COCKPIT_CONTEXT_MAX_HELPERS` | 5 helper agents at once / 10 in total per investigation, across all its `delegate_explore` calls; one call starts 2 up to the parallel limit, a call past the total runs only what is left. Each helper is billed model spend. A parallel limit above the total is lowered to it with a startup warning |
 | `COCKPIT_CONTEXT_MCP_QUERIES_PER_HOUR` | 30 per credential |
 | `COCKPIT_CONTEXT_MCP_TOOL_CALLS_PER_MINUTE` | 120 per credential |
@@ -287,6 +290,10 @@ Landlock ABI 4+ provides the required network restrictions. Leave `COCKPIT_CONTE
 | `COCKPIT_CONTEXT_MAX_MCP_RESULT_WAITS_PER_USER` | 10 waiting result requests |
 | `COCKPIT_CONTEXT_MAX_LIVE_STREAMS_PER_USER` | 20 web live streams |
 | `COCKPIT_CONTEXT_MAX_STORAGE_GB` | 20 decimal GB (10^9 bytes per GB) |
+
+A step limit includes model turns that call tools. The final no-tool answer is a separate turn. The spending check uses prices returned with model responses. It holds 10% for a final no-tool answer and accounts for concurrent helper requests before starting more. When the investigation spends its working share, the main agent uses the remaining funds to answer from the transcript. If the last charge consumed the reserve, the answer includes available findings and a spending notice without another request. A charge can exceed the estimate, including on the final request. Set a provider-side limit for a strict billing ceiling. Without prices the spending limit cannot work. Unpriced calls stay visible in usage, and time limits still apply.
+
+Step, time and repeated-tool stops can trigger one final answer with up to 90 additional seconds. A silent model request has its own stall timeout and bounded retries. Changing tools or arguments does not reset the run deadline or spending total.
 
 Leave disk headroom for in-progress clones and PostgreSQL/backups beyond the cache budget. Pruning removes least-recently-used unleased caches. Summary runs count globally but not against the main-run per-user cap. Separate tokens do not create independent users or guarantee fairness between sandboxed agents. Read [product limits](./product.md#limits).
 
