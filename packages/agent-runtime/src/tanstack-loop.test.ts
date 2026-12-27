@@ -554,25 +554,30 @@ describe("executeTanstackLoop wall-clock deadline", () => {
   });
 
   it("stops with timedOut and aborts the shared controller mid-run", async () => {
-    scriptedChunks = [
-      {
-        type: "RUN_FINISHED",
-        finishReason: "tool_calls",
-        usage: { promptTokens: 1, completionTokens: 1 },
-      },
-    ];
-    chunkDelayMs = 60;
-    const controller = new AbortController();
-    const result = await executeTanstackLoop(
-      baseOptions({ maxIterations: 10, timeoutMs: 5 }),
-      controller,
-    );
-    expect(result.timedOut).toBe(true);
-    expect(result.hitIterationLimit).toBe(false);
-    // Cooperates with the existing abort plumbing instead of duplicating it.
-    expect(controller.signal.aborted).toBe(true);
-    expect(isDeadlineAbort(controller.signal.reason)).toBe(true);
-    expect(chatCalls).toHaveLength(1);
+    // Fake time: on a slow machine a real 5 ms passes before the first dispatch.
+    vi.useFakeTimers();
+    try {
+      scriptedChunks = [
+        {
+          type: "RUN_FINISHED",
+          finishReason: "tool_calls",
+          usage: { promptTokens: 1, completionTokens: 1 },
+        },
+      ];
+      chunkDelayMs = 60;
+      const controller = new AbortController();
+      const run = executeTanstackLoop(baseOptions({ maxIterations: 10, timeoutMs: 5 }), controller);
+      await vi.advanceTimersByTimeAsync(100);
+      const result = await run;
+      expect(result.timedOut).toBe(true);
+      expect(result.hitIterationLimit).toBe(false);
+      // Cooperates with the existing abort plumbing instead of duplicating it.
+      expect(controller.signal.aborted).toBe(true);
+      expect(isDeadlineAbort(controller.signal.reason)).toBe(true);
+      expect(chatCalls).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("attributes a caller abort to the caller, not to the deadline", async () => {
