@@ -88,6 +88,7 @@ describe.skipIf(Boolean(real.skip))("runLspSandboxCheck (real servers under Land
     expect(result.skipped).toEqual([`ssh/ (not present in ${fs.realpathSync(workDir)})`]);
     expect(result.leaked).toBe(false);
     // The servers still work inside the sandbox, and so does the checkout.
+    expect(result.working.filter(({ ok }) => !ok)).toEqual([]);
     expect(result.working.map(({ name, ok }) => ({ name, ok }))).toEqual([
       { name: "probe: a file in the checkout", ok: true },
       { name: "probe: the private HOME", ok: true },
