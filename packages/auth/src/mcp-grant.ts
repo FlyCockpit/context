@@ -61,10 +61,7 @@ export interface McpGrantRecord {
 }
 
 export type McpGrantRejectReason =
-  | "missing-user"
-  | "missing-session"
-  | "tombstone"
-  | "inactive-on-refresh";
+  "missing-user" | "missing-session" | "tombstone" | "inactive-on-refresh";
 
 export type McpGrantDecision =
   | { action: "create" }

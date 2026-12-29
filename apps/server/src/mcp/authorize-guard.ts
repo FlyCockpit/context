@@ -25,11 +25,7 @@ export const MCP_AUTHORIZE_PATH = "/api/auth/oauth2/authorize";
 
 /** Boundary verdict for one authorize request. */
 export type AuthorizeBoundaryDecision =
-  | "forward"
-  | "not-applicable"
-  | "invalid-scope"
-  | "invalid-target"
-  | "invalid-request";
+  "forward" | "not-applicable" | "invalid-scope" | "invalid-target" | "invalid-request";
 
 const FORM_CONTENT_TYPE = "application/x-www-form-urlencoded";
 /** better-call getBody: JSON is matched on the FULL normalized content type. */

@@ -366,8 +366,11 @@ function appSecurityErrors(file: string, app: string[]): string[] {
   return errors;
 }
 
+/** Pinned once, in the Dockerfile; every other Dockerfile must use the same image. */
 const NODE_IMAGE =
-  "node:26.15.1-trixie-slim@sha256:4c639e467eb49f2898bf18c790355d70dbc50d4b179af2370e202e30e57d96bf";
+  readFileSync(resolve(ROOT, "Dockerfile"), "utf8").match(
+    /^FROM (node:26\.\d+\.\d+-trixie-slim@sha256:[0-9a-f]{64})\s/m,
+  )?.[1] ?? "node:26 trixie-slim pinned by digest in Dockerfile";
 const PG_IMAGE =
   "postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42";
 const MAIL_IMAGE =
@@ -407,7 +410,7 @@ function imageErrors(file: string, text: string, dev = false): string[] {
   const instructions = lines.join("\n");
   const nodeImages = lines.filter((line) => /^FROM node:/i.test(line));
   if (nodeImages.length !== 1 || !nodeImages.every((line) => line.split(/\s+/)[1] === NODE_IMAGE))
-    found.push(`${file}: Node must use the exact Node 26 trixie digest.`);
+    found.push(`${file}: Node must use the Dockerfile's Node 26 trixie image, pinned by digest.`);
   if (/\bcorepack\s+(?:enable|prepare)/i.test(instructions))
     found.push(`${file}: use the verified installer.`);
   if (

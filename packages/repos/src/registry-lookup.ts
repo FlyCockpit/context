@@ -285,9 +285,7 @@ export function registryRequestUrl(ecosystem: Exclude<Ecosystem, "git">, name: s
 }
 
 type Fetched =
-  | { status: "ok"; body: unknown }
-  | { status: "not_found" }
-  | { status: "unavailable" };
+  { status: "ok"; body: unknown } | { status: "not_found" } | { status: "unavailable" };
 
 export async function fetchJson(
   url: string,

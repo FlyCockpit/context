@@ -56,13 +56,7 @@ export type RouteNavItem = {
 };
 
 export type AppNavId =
-  | "home"
-  | "ongoing"
-  | "conversations"
-  | "packages"
-  | "access"
-  | "settings"
-  | "admin";
+  "home" | "ongoing" | "conversations" | "packages" | "access" | "settings" | "admin";
 
 export type AppNavItem = RouteNavItem & {
   id: AppNavId;

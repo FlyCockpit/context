@@ -10,9 +10,7 @@ import {
 
 /** The endpoint context Better-Auth hands a database hook (absent for internal writes). */
 export type UserCreateHookContext =
-  | { headers?: Headers | null; context?: object; path?: string }
-  | null
-  | undefined;
+  { headers?: Headers | null; context?: object; path?: string } | null | undefined;
 
 export type UserCreateHookDeps = {
   emailConfigured: boolean;
