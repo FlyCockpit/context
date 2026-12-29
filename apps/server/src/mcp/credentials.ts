@@ -34,8 +34,7 @@ import {
 const MCP_LAST_USED_TOUCH_INTERVAL_MS = 60_000;
 
 export type McpCredential =
-  | { kind: "agent_token"; tokenId: string }
-  | { kind: "oauth"; grantId: string; clientId: string };
+  { kind: "agent_token"; tokenId: string } | { kind: "oauth"; grantId: string; clientId: string };
 
 /** Who an `/mcp` request acts as, and what the connection may do. */
 export interface McpIdentity {
