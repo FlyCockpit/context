@@ -155,7 +155,7 @@ catalog:
   nodemailer: 10.6.6 # GHSA-8c8m-p3m8-cjg8 / GHSA-m943-m63m-w62w / GHSA-85x2-q946-cp5h (address parser)
   "@types/nodemailer": ^8.0.2
   tsdown: 0.23.9
-  "@aws-sdk/client-s3": 3.1195.0
+  "@aws-sdk/client-s3": 3.1196.0
   i18next: 27.2.11
   react-i18next: 18.0.3
   i18next-browser-languagedetector: 8.3.1
