@@ -45,6 +45,7 @@ supportedArchitectures:
 # refresh retired every CVE override (the transitives now resolve at or above
 # their fixed versions on their own). Add only narrowly scoped CVE overrides.
 overrides:
+  js-yaml@>=4 <4.3.3: ">=4.3.3 <5" # GHSA-2xrw-5p2q-h55j
   # Bundle dedupe, not a CVE: sileo 0.1.6 asks for motion ^12, which shipped a
   # second, non-lazy Motion copy in the eager `ui` chunk next to @cockpit-context/ui's
   # Motion 14. Point sileo at the catalog's Motion so one copy ships. sileo's
