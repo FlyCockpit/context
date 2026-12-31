@@ -490,6 +490,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
+      fast-check:
+        specifier: 3.23.2
+        version: 3.23.2
       tsdown:
         specifier: 'catalog:'
         version: 0.23.9(oxc-resolver@11.24.2)(tsx@4.23.16)(typescript@7.1.2)

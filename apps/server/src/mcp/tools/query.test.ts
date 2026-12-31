@@ -1,8 +1,9 @@
 vi.mock("@cockpit-context/env/shared", () => ({ env: { DATABASE_POOL_MAX: 10 } }));
 
 import { RepoError } from "@cockpit-context/repos/errors";
-import type { RunSnapshot } from "@cockpit-context/runs";
+import type { RunFailure, RunSnapshot } from "@cockpit-context/runs";
 import { RunEngineError } from "@cockpit-context/runs/errors";
+import * as fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { McpIdentity } from "../credentials";
@@ -423,6 +424,27 @@ describe("ephemeral queries", () => {
     expect(engine.startEphemeralConversation.mock.calls[0]?.[0]).not.toHaveProperty("identifier");
   });
 
+  it("refuses an ambiguous bare name ephemerally: startEphemeralConversation is not called, no ecosystem is guessed", async () => {
+    // findOwnedPackage refuses "zod" (owned as npm:zod and pypi:zod); even with ephemeral
+    // on, a bare name must never fall through to the ephemeral guess path.
+    const engine = fakeEngine({ finishAfterMs: 0 });
+    const ambiguous = async () => {
+      throw new McpToolError(
+        "PACKAGE_NOT_FOUND",
+        '"zod" matches several packages: npm:zod and pypi:zod. Pass the full identifier.',
+      );
+    };
+    const dependencies = { ...deps(engine), findPackage: ambiguous, ephemeralEnabled: () => true };
+    await expect(
+      runQueryDependency(
+        { identifier: "zod", question: "What is zod?" },
+        context().ctx,
+        dependencies,
+      ),
+    ).rejects.toMatchObject({ code: "PACKAGE_NOT_FOUND" });
+    expect(engine.startEphemeralConversation).not.toHaveBeenCalled();
+  });
+
   it("maps fetch refusals to fixed agent-facing errors", async () => {
     const engine = fakeEngine({ finishAfterMs: 0 });
     const dependencies = { ...deps(engine), findPackage: notListed, ephemeralEnabled: () => true };
@@ -647,6 +669,147 @@ describe("queryResult", () => {
     expect(other).toMatchObject({
       message: expect.stringContaining("checkout could not be prepared"),
     });
+  });
+
+  it("treats a completed run with a blank answer as no answer, with a readable reason", () => {
+    // The Zod 4.6.7 report's shape: a finished run whose answer is empty text.
+    for (const blank of ["", "   "]) {
+      const result = queryResult(snapshot({ status: "completed", answer: blank }), null);
+      expect(result).toEqual({
+        query_id: "run-1",
+        status: "failed",
+        message: "The investigation did not produce an answer. Try asking again.",
+      });
+      expect(JSON.stringify(result)).not.toContain('"answer"');
+    }
+    // A resolve that failed on the version names nearby tags, like the
+    // synchronous refusal does.
+    const tags = queryResult(
+      snapshot({
+        status: "failed",
+        phase: null,
+        stopReason: "resolve-failed",
+        failure: { reason: "VERSION_NOT_FOUND", nearestTags: ["v4.6.7", "v4.6.6"] },
+      }),
+      null,
+    );
+    expect(tags).toEqual({
+      query_id: "run-1",
+      status: "failed",
+      message:
+        "No tag of the dependency matches that version. Nearby tags: v4.6.7, v4.6.6. " +
+        "Pass one of these as version (or ref), or check the version in the lockfile.",
+    });
+    // Other resolve failures keep the resolve message; never the run's error text.
+    const other = queryResult(
+      snapshot({
+        status: "failed",
+        phase: null,
+        stopReason: "resolve-failed",
+        error: "git stderr that must not leak",
+      }),
+      null,
+    );
+    expect(other).toMatchObject({
+      message: "Cockpit Context could not prepare the dependency's source. Try again later.",
+    });
+    expect(JSON.stringify(other)).not.toContain("git stderr");
+  });
+
+  it.each([
+    ["timeout", "ran out of time"],
+    ["max-iterations", "narrower question"],
+    ["output-truncated", "narrower question"],
+  ] as const)("explains a %s run and whether retrying helps", (stopReason, fragment) => {
+    const result = queryResult(snapshot({ status: "failed", stopReason }), null);
+    expect(result).toMatchObject({
+      status: "failed",
+      message: expect.stringContaining(fragment),
+    });
+  });
+});
+
+describe("queryResult promise", () => {
+  it("never returns a run as an empty answer — every terminal snapshot carries text the agent can read", async () => {
+    // The promise: an investigation is never answered with empty text — every
+    // failure carries a short reason and whether retrying makes sense, with no
+    // internal details.
+    const statuses = fc.constantFrom(
+      "completed",
+      "failed",
+      "stopped",
+      "interrupted",
+    ) as fc.Arbitrary<RunSnapshot["status"]>;
+    const stopReasons = fc.option(
+      fc.constantFrom(
+        "spending-limit",
+        "tool-loop",
+        "model-error",
+        "checkout-failed",
+        "engine-error",
+        "aborted",
+        "interrupted",
+        "package-deleted",
+        "resolve-failed",
+        "checkout-lost",
+        "timeout",
+        "max-iterations",
+        "output-truncated",
+        "completed",
+        "model-dispatch-failed",
+      ),
+      { nil: null },
+    );
+    const failures: fc.Arbitrary<RunFailure> = fc
+      .record({
+        reason: fc.constantFrom(
+          "VERSION_NOT_FOUND",
+          "GIT_FAILED",
+          "HOST_KEY_UNCONFIRMED",
+          "SSH_KEY_WEAK_RSA",
+          "HOST_KEY_WEAK_RSA",
+          "INVALID_REF",
+        ),
+        nearestTags: fc.option(fc.array(fc.constantFrom("v1.0.0", "v2.0.0"), { maxLength: 3 }), {
+          nil: undefined,
+        }),
+        host: fc.option(fc.constantFrom("git.example.com"), { nil: undefined }),
+        port: fc.option(fc.constantFrom(22, 443), { nil: undefined }),
+      })
+      .map((partial) => {
+        // Drop absent optional fields entirely: RunFailure's optional keys are
+        // undefined, never null.
+        const failure: RunFailure = { reason: partial.reason };
+        if (partial.nearestTags !== undefined) failure.nearestTags = partial.nearestTags;
+        if (partial.host !== undefined) failure.host = partial.host;
+        if (partial.port !== undefined) failure.port = partial.port;
+        return failure;
+      });
+    const failuresOrNull = fc.option(failures, { nil: null });
+    const snapshots = fc
+      .tuple(statuses, stopReasons, failuresOrNull, fc.constantFrom("", "   ", null, "an answer"))
+      .map(([status, stopReason, failure, answer]) =>
+        snapshot({ status, stopReason, failure, answer, error: "provider 401 sk-secret" }),
+      );
+
+    await fc.assert(
+      fc.asyncProperty(snapshots, async (run) => {
+        const result = queryResult(run, null) as {
+          status: string;
+          answer?: string;
+          message?: string;
+        };
+        if (run.status === "queued" || run.status === "running") return;
+        const text = (result.answer ?? result.message ?? "").trim();
+        // Something readable, never an empty answer.
+        expect(text.length).toBeGreaterThan(0);
+        expect(result.answer === undefined || result.answer.trim().length > 0).toBe(true);
+        // No internal detail: never the run's error column.
+        expect(text).not.toContain("sk-secret");
+        expect(text).not.toContain("provider 401");
+      }),
+      { seed: 20261231, numRuns: 200 },
+    );
   });
 });
 

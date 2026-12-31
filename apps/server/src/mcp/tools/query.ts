@@ -443,6 +443,14 @@ const STOP_MESSAGES: Record<string, string> = {
     "The investigation was interrupted by a Cockpit Context server restart before it finished. Ask the question again with query_dependency.",
   "package-deleted":
     "The dependency was removed from Cockpit Context while it was being investigated.",
+  // The run failed while turning the version or ref into a commit (the clone
+  // never reached the agent). Same fixed wording as repoErrorToToolError.
+  "resolve-failed": "Cockpit Context could not prepare the dependency's source. Try again later.",
+  timeout: "The investigation ran out of time before it finished. Ask the question again.",
+  "max-iterations":
+    "The investigation stopped before it could answer. Try a narrower question — asking the same thing again is unlikely to help.",
+  "output-truncated":
+    "The investigation's answer was cut off before it finished. Try a narrower question — asking the same thing again is unlikely to help.",
 };
 
 /** The agent-facing view of a run: the final answer, never steering or error text. */
@@ -459,11 +467,13 @@ export function queryResult(snapshot: RunSnapshot, version: VersionResolved | nu
         "The investigation is still running. Call get_query_result with this query_id to wait for the answer.",
     };
   }
-  if (snapshot.status === "completed" || snapshot.answer) {
+  // A blank answer answered nothing (a completed run can end with one): treat
+  // it like any run that ended without an answer, never `answer: ""`.
+  if (snapshot.answer?.trim()) {
     return {
       ...base,
-      status: snapshot.status === "completed" ? ("completed" as const) : snapshot.status,
-      answer: snapshot.answer ?? "",
+      status: snapshot.status,
+      answer: snapshot.answer,
       content_trust: "untrusted_dependency_derived" as const,
     };
   }
@@ -471,9 +481,22 @@ export function queryResult(snapshot: RunSnapshot, version: VersionResolved | nu
   if (weakKey === "SSH_KEY_WEAK_RSA" || weakKey === "HOST_KEY_WEAK_RSA") {
     return { ...base, status: snapshot.status, message: weakKeyMessage(weakKey, "the dependency") };
   }
+  // A resolve that failed on the version names the nearby tags, as the
+  // synchronous refusal (repoErrorToToolError) does.
+  if (snapshot.stopReason === "resolve-failed" && weakKey === "VERSION_NOT_FOUND") {
+    const tags = (snapshot.failure?.nearestTags ?? []).slice(0, 10);
+    return {
+      ...base,
+      status: "failed" as const,
+      message: `No tag of the dependency matches that version.${
+        tags.length > 0 ? ` Nearby tags: ${tags.join(", ")}.` : ""
+      } Pass one of these as version (or ref), or check the version in the lockfile.`,
+    };
+  }
   return {
     ...base,
-    status: snapshot.status,
+    // A run that finished without an answer did not succeed, whatever its row says.
+    status: snapshot.status === "completed" ? ("failed" as const) : snapshot.status,
     message:
       (snapshot.stopReason && STOP_MESSAGES[snapshot.stopReason]) ??
       "The investigation did not produce an answer. Try asking again.",
@@ -759,10 +782,14 @@ export async function runQueryDependency(
   } catch (error) {
     // Not in the user's list: the indexed path's refusal, unless ephemeral
     // queries are on. A malformed identifier is refused by the fetch as well.
+    // A bare name (no colon) never falls through: findOwnedPackage already
+    // refused it (zero or several matches), and guessing an ecosystem here
+    // would silently pick one.
     if (
       error instanceof McpToolError &&
       error.code === "PACKAGE_NOT_FOUND" &&
-      deps.ephemeralEnabled()
+      deps.ephemeralEnabled() &&
+      input.identifier?.includes(":")
     ) {
       return runEphemeralQuery(input, ctx, deps);
     }
@@ -909,7 +936,7 @@ export function createQueryTools(deps: QueryDeps = defaultQueryDeps) {
       scope: "mcp:read",
       description: [
         "Ask how to use one of the user's dependencies. Cockpit Context reads the dependency's real source code at the exact version and answers.",
-        "Call list_dependencies first and pass its `identifier`.",
+        "Call list_dependencies first and pass its `identifier`. A bare name works too when exactly one set-up package has that name: an unprefixed `zod` or `@orpc/server` resolves to your one matching package; with several matches it is refused naming each full identifier.",
         "When the server enables ephemeral queries, you may also pass any public `<ecosystem>:<name>` (npm, pypi, cargo, go, rubygems, packagist, hex, pub, jsr, maven, nuget, or git:<owner>/<repo>) that is not in list_dependencies, or a public HTTPS `git_url` instead of `identifier`: it is fetched into a temporary read-only copy and investigated with tighter limits; otherwise such a call is refused.",
         "Pass the exact version from the project's lockfile as `version` whenever you know it (or a git `ref`); with neither, the default branch is used.",
         "Ask one focused question with the context you have (what you are building, the error you see), but never secrets: the question is sent to an AI model provider.",

@@ -201,6 +201,20 @@ describe("runAgentLoop", () => {
     expect(error).toBeInstanceOf(AgentRuntimeError);
     expect(error).toMatchObject({ retryable: false, status: 401 });
   });
+
+  it("never rethrows an Error with an empty message — the runtime error names the failure", async () => {
+    // Some providers reject with `new Error("")`; forwarding the empty message
+    // would answer the agent nothing (task: never an empty error).
+    executeMock.mockRejectedValueOnce(new Error(""));
+    const error = await runAgentLoop(makeOptions()).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AgentRuntimeError);
+    expect((error as AgentRuntimeError).message.trim().length).toBeGreaterThan(0);
+    expect((error as AgentRuntimeError).message).toBe("Agent model request failed");
+
+    executeMock.mockRejectedValueOnce(new Error("   "));
+    const whitespace = await runAgentLoop(makeOptions()).catch((caught: unknown) => caught);
+    expect((whitespace as AgentRuntimeError).message).toBe("Agent model request failed");
+  });
 });
 
 describe("runtime helpers", () => {

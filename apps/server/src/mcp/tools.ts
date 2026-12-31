@@ -52,6 +52,13 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
 
 /** Hard cap on one tool's serialized output. */
 const MCP_TOOL_OUTPUT_MAX_BYTES = 256 * 1024;
+/**
+ * The text every empty refusal is replaced with: a short reason and retry
+ * guidance, with no internal detail. Also the catch-all's message below.
+ */
+const MCP_TOOL_FALLBACK_ERROR_MESSAGE =
+  "Cockpit Context could not complete that request. Try again in a moment; " +
+  "if it keeps failing, ask the user to check Cockpit Context.";
 /** Headroom for the fields the SDK adds after the check. */
 const OUTPUT_BUDGET_BYTES = MCP_TOOL_OUTPUT_MAX_BYTES - 1024;
 
@@ -236,11 +243,14 @@ export function serializeResult(output: unknown): CallToolResult | null {
 }
 
 function errorResult(error: McpToolError): CallToolResult {
+  // An empty refusal would answer nothing (and some clients render it as a
+  // bare "RuntimeError"): substitute the fixed fallback, keeping the code.
+  const message = error.message.trim().length > 0 ? error.message : MCP_TOOL_FALLBACK_ERROR_MESSAGE;
   const structured = toJsonSafe({
-    error: { code: error.code, message: error.message, ...error.details },
+    error: { code: error.code, message, ...error.details },
   });
   return toolError(
-    redactString(error.message),
+    redactString(message),
     structured !== null && typeof structured === "object"
       ? (structured as Record<string, unknown>)
       : {},
@@ -320,6 +330,9 @@ export async function runMcpTool(
       toolName: tool.name,
       requestId,
     });
-    return toolError("Internal error", { error: { code: "INTERNAL_ERROR" }, requestId });
+    return toolError(MCP_TOOL_FALLBACK_ERROR_MESSAGE, {
+      error: { code: "INTERNAL_ERROR" },
+      requestId,
+    });
   }
 }
