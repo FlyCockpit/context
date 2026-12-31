@@ -23,7 +23,7 @@
     "@cockpit-context/mailer": "workspace:*",
     "@cockpit-context/repos": "workspace:*",
     "@cockpit-context/runs": "workspace:*",
-    "@hono/node-server": "2.1.11",
+    "@hono/node-server": "2.2.0",
     "@modelcontextprotocol/server": "catalog:",
     "@orpc/openapi": "catalog:",
     "@orpc/server": "catalog:",
