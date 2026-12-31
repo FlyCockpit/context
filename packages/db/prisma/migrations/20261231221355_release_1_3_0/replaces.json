@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "release": "20261231221355_release_1_3_0",
+  "tag": "v1.2.0",
+  "replaces": [
+    {
+      "name": "20261225104236_add_auth_lookup_indexes",
+      "checksum": "3232002a0fc1418aad789d2921007d2f9609865b3f746fc20520d6bcd2251c7e",
+      "contractChecksum": null
+    }
+  ]
+}

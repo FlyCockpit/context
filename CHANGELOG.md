@@ -2,6 +2,29 @@
 
 All notable changes are documented here using [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) conventions and [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-31
+
+### Added
+
+- `query_dependency` accepts a plain package name such as `zod` or `@orpc/server` when exactly one of your packages has that name. With several matches it lists each full identifier instead of guessing.
+- `COCKPIT_CONTEXT_MAX_RUN_COST_USD` (default 5 USD): a spending limit per investigation, shared by its helpers and retries. Part of it is held back for a final answer. It needs a provider that reports prices ([docs/deploy.md](./docs/deploy.md)).
+
+### Changed
+
+- Investigations no longer have a default limit of 100 steps or 600 seconds. They end when they finish or reach their spending limit. When the provider reports no prices, or the spending limit is 0, a 600-second limit still applies. **Upgrade note:** values you already set for `COCKPIT_CONTEXT_MAX_ITERATIONS` and `COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS` stay in force; remove them from `.env` to use the new defaults.
+
+### Fixed
+
+- MCP tools never answer with an empty error, and an investigation that ends without an answer reports a failure with the reason. A version that does not exist names nearby tags.
+- The first start waits for the database before it checks for existing accounts and prints the `[bootstrap]` token.
+- A wrong password when turning off two-factor sign-in is shown under the password field.
+- Lists and panels inside a page no longer trap scrolling at their edges.
+
+### Security
+
+- Changing your password also cancels password-reset links that were sent earlier.
+- Updated `js-yaml` and `mysql2` to versions without known advisories, and refreshed the other dependencies.
+
 ## [1.2.0] - 2026-12-17
 
 ### Added
