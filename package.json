@@ -116,7 +116,7 @@
     "@babel/parser": "catalog:",
     "@biomejs/biome": "2.6.12",
     "@cockpit-context/config": "workspace:*",
-    "@inquirer/prompts": "^8.8.2",
+    "@inquirer/prompts": "^10.0.2",
     "@shadcn/lint": "0.2.5",
     "@types/node": "catalog:",
     "knip": "6.58.0",
