@@ -12,6 +12,7 @@ All notable changes are documented here using [Keep a Changelog](https://keepach
 ### Changed
 
 - Investigations no longer have a default limit of 100 steps or 600 seconds. They end when they finish or reach their spending limit. When the provider reports no prices, or the spending limit is 0, a 600-second limit still applies. **Upgrade note:** values you already set for `COCKPIT_CONTEXT_MAX_ITERATIONS` and `COCKPIT_CONTEXT_RUN_TIMEOUT_SECONDS` stay in force; remove them from `.env` to use the new defaults.
+- Queries for packages outside your list (`COCKPIT_CONTEXT_EPHEMERAL_QUERIES_ENABLED`) no longer stop after 15 steps. Their 120-second limit stays, followed by a short final answer. **Upgrade note:** set `COCKPIT_CONTEXT_EPHEMERAL_MAX_ITERATIONS=15` to keep the old step limit.
 
 ### Fixed
 
