@@ -383,8 +383,43 @@ describe("runMcpTool", () => {
       },
     });
     const result = await runMcpTool(failing, { dispatch: dispatch(), args: { text: "a" } });
-    expect(textOf(result)).toBe("Internal error");
+    expect(textOf(result)).toBe(
+      "Cockpit Context could not complete that request. Try again in a moment; " +
+        "if it keeps failing, ask the user to check Cockpit Context.",
+    );
     expect(JSON.stringify(result)).not.toContain("postgres");
+  });
+
+  it("answers an empty McpToolError with retry guidance, keeping its code", async () => {
+    const empty = defineTool({
+      ...echoTool,
+      name: "empty-error",
+      run: async () => {
+        throw new McpToolError("QUERY_FAILED", "");
+      },
+    });
+    const result = await runMcpTool(empty, { dispatch: dispatch(), args: { text: "a" } });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      "Cockpit Context could not complete that request. Try again in a moment; " +
+        "if it keeps failing, ask the user to check Cockpit Context.",
+    );
+    expect(result.structuredContent).toEqual({
+      error: { code: "QUERY_FAILED", message: textOf(result) },
+    });
+    // Whitespace-only behaves the same.
+    const blank = defineTool({
+      ...echoTool,
+      name: "blank-error",
+      run: async () => {
+        throw new McpToolError("QUERY_FAILED", "   ");
+      },
+    });
+    const blankResult = await runMcpTool(blank, { dispatch: dispatch(), args: { text: "a" } });
+    expect(textOf(blankResult)).toBe(textOf(result));
+    expect(blankResult.structuredContent).toEqual({
+      error: { code: "QUERY_FAILED", message: textOf(result) },
+    });
   });
 });
 

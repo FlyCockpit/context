@@ -1,3 +1,4 @@
+import * as fc from "fast-check";
 import type { MockInstance } from "vitest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -90,6 +91,108 @@ describe("findOwnedPackage", () => {
     );
     expect(error.message).not.toContain("propose_dependency");
     expect(error.message).toContain("Ask the user");
+  });
+
+  it("resolves a bare name owned in exactly one ecosystem (@orpc/server)", async () => {
+    // The user's one owned @orpc/server: the npm probe finds it, pypi/cargo/go/git skip it.
+    let call = 0;
+    db.package.findFirst.mockImplementation(async (args: { where: { identifier: string } }) => {
+      call += 1;
+      return args.where.identifier === "npm:@orpc/server"
+        ? { id: "pkg-1", identifier: "npm:@orpc/server" }
+        : null;
+    });
+    db.package.findMany.mockResolvedValue([{ identifier: "npm:@orpc/server" }]);
+    const found = await findOwnedPackage("user-a", "@orpc/server", { allowPropose: true });
+    expect(found).toEqual({ id: "pkg-1", identifier: "npm:@orpc/server" });
+    expect(db.package.findFirst.mock.calls.map((entry) => entry[0].where.identifier)).toEqual([
+      "npm:@orpc/server",
+    ]);
+    db.package.findFirst.mock.calls.forEach((entry) => {
+      expect(entry[0].where.ownerId).toBe("user-a");
+    });
+    // A resolved lookup never needs the close-matches scan.
+    expect(db.package.findMany).not.toHaveBeenCalled();
+    expect(call).toBeLessThanOrEqual(5);
+  });
+
+  it("refuses a bare name owned in two ecosystems and names both identifiers", async () => {
+    db.package.findFirst.mockImplementation(async (args: { where: { identifier: string } }) => {
+      const owned = new Set(["npm:zod", "pypi:zod"]);
+      return owned.has(args.where.identifier)
+        ? { id: `id-${args.where.identifier}`, identifier: args.where.identifier }
+        : null;
+    });
+    db.package.findMany.mockResolvedValue([{ identifier: "npm:zod" }, { identifier: "pypi:zod" }]);
+    const error = await findOwnedPackage("user-a", "zod", { allowPropose: true }).catch(
+      (thrown) => thrown,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect(error.code).toBe("PACKAGE_NOT_FOUND");
+    expect(error.message).toContain("npm:zod");
+    expect(error.message).toContain("pypi:zod");
+    expect(error.message).toContain("several");
+    expect(error.message).toContain("list_dependencies");
+    expect(error.details).toEqual({ close_matches: ["npm:zod", "pypi:zod"] });
+  });
+
+  it("refuses a bare name with no match and mentions list_dependencies", async () => {
+    db.package.findFirst.mockResolvedValue(null);
+    db.package.findMany.mockResolvedValue([{ identifier: "npm:react" }]);
+    const error = await findOwnedPackage("user-a", "zod", { allowPropose: true }).catch(
+      (thrown) => thrown,
+    );
+    expect(error.code).toBe("PACKAGE_NOT_FOUND");
+    expect(error.message).toContain("list_dependencies");
+    expect(error.message).not.toContain("Close matches");
+    db.package.findFirst.mock.calls.forEach((entry) => {
+      expect(Object.keys(entry[0].where).sort()).toEqual(["identifier", "ownerId"]);
+    });
+  });
+
+  it("resolves the promise: a bare name is never resolved by guessing an ecosystem — it resolves only when exactly one of the caller's own packages has that name", async () => {
+    // Two owners' packages (one per owner, ≤ 5 distinct ecosystems), one bare name each.
+    // Generates which of "user-a"/"user-b" hold npm:zod and/or pypi:zod (none, one, or both).
+    const ownerSets = fc
+      .tuple(fc.boolean(), fc.boolean(), fc.boolean(), fc.boolean())
+      .map(([npmA, pypiA, npmB, pypiB]) => ({
+        "user-a": [...(npmA ? ["npm:zod"] : []), ...(pypiA ? ["pypi:zod"] : [])],
+        "user-b": [...(npmB ? ["npm:zod"] : []), ...(pypiB ? ["pypi:zod"] : [])],
+      }));
+
+    await fc.assert(
+      fc.asyncProperty(ownerSets, fc.constantFrom("user-a", "user-b"), async (owned, caller) => {
+        db.package.findFirst.mockImplementation(
+          async (args: { where: { ownerId: string; identifier: string } }) =>
+            (owned[args.where.ownerId as keyof typeof owned] ?? []).includes(args.where.identifier)
+              ? { id: "pkg-1", identifier: args.where.identifier }
+              : null,
+        );
+        db.package.findMany.mockResolvedValue(
+          (owned[caller as keyof typeof owned] ?? []).map((identifier) => ({ identifier })),
+        );
+
+        const mine = owned[caller as keyof typeof owned] ?? [];
+        const outcome = await findOwnedPackage(caller, "zod", { allowPropose: true }).then(
+          (found) => ({ resolved: found }),
+          (thrown: unknown) => ({ thrown }),
+        );
+
+        if (mine.length === 1) {
+          expect(outcome).toEqual({ resolved: { id: "pkg-1", identifier: mine[0] } });
+        } else {
+          const error = "resolved" in outcome ? null : outcome.thrown;
+          const code = (error as { code?: unknown } | null)?.code;
+          expect(code).toBe("PACKAGE_NOT_FOUND");
+          if (mine.length > 1) {
+            const message = (error as { message?: unknown } | null)?.message;
+            expect(typeof message).toBe("string");
+            for (const identifier of mine) expect(message).toContain(identifier);
+          }
+        }
+      }),
+      { seed: 20261231, numRuns: 200 },
+    );
   });
 });
 

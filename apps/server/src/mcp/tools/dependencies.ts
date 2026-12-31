@@ -1,5 +1,10 @@
 import prisma, { type Prisma } from "@cockpit-context/db";
-import { fromStoredEcosystem, parsePackageIdentifier } from "@cockpit-context/repos";
+import {
+  ECOSYSTEMS,
+  fromStoredEcosystem,
+  normalizePackageName,
+  parsePackageIdentifier,
+} from "@cockpit-context/repos";
 import { z } from "zod";
 
 import { defineTool, McpToolError } from "./types";
@@ -113,6 +118,10 @@ export function closeMatches(wanted: string, identifiers: readonly string[]): st
 /**
  * The caller's package for an identifier, or a `PACKAGE_NOT_FOUND` refusal
  * that lists close matches and says how to get the package added.
+ *
+ * A bare name (no colon, e.g. `zod` or `@orpc/server`) resolves when exactly
+ * one set-up package has that name in any ecosystem; it never guesses between
+ * ecosystems. Prefixed identifiers keep the exact lookup below.
  */
 export async function findOwnedPackage(
   ownerId: string,
@@ -126,6 +135,31 @@ export async function findOwnedPackage(
       select: { id: true, identifier: true },
     });
     if (found) return found;
+  }
+  // A bare name (no colon) resolves only when exactly one set-up package has
+  // that name: probe each ecosystem's normalized identifier, never guess.
+  const bare = identifier.trim();
+  if (!parsed && !bare.includes(":")) {
+    const hits: { id: string; identifier: string }[] = [];
+    for (const ecosystem of ECOSYSTEMS) {
+      const name = normalizePackageName(ecosystem, bare);
+      if (name === null) continue;
+      const found = await prisma.package.findFirst({
+        where: { ownerId, identifier: `${ecosystem}:${name}` },
+        select: { id: true, identifier: true },
+      });
+      if (found) hits.push(found);
+    }
+    if (hits.length === 1) return hits[0] as { id: string; identifier: string };
+    if (hits.length > 1) {
+      throw new McpToolError(
+        "PACKAGE_NOT_FOUND",
+        `"${bare.slice(0, 200)}" matches several packages: ${hits
+          .map((hit) => hit.identifier)
+          .join(", ")}. Pass the full identifier, or call list_dependencies.`,
+        { close_matches: hits.map((hit) => hit.identifier) },
+      );
+    }
   }
   const owned = await prisma.package.findMany({
     where: { ownerId },

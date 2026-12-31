@@ -25,7 +25,12 @@ const toRuntimeError = (error: unknown): AgentRuntimeError => {
   const status = getStatus(error);
   const retryable =
     status === 429 || (status !== undefined && status >= 500) || status === undefined;
-  const message = error instanceof Error ? error.message : "Agent model request failed";
+  // An Error with an empty message (some providers reject with `Error("")`)
+  // would answer nothing: fall back to the same text the non-Error branch uses.
+  const message =
+    error instanceof Error && error.message.trim().length > 0
+      ? error.message
+      : "Agent model request failed";
   return new AgentRuntimeError(message, { retryable, status, cause: error });
 };
 

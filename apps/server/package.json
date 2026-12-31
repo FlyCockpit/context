@@ -14,7 +14,6 @@
   },
   "dependencies": {
     "@better-auth/mcp": "catalog:",
-    "@hono/node-server": "2.1.11",
     "@cockpit-context/api": "workspace:*",
     "@cockpit-context/auth": "workspace:*",
     "@cockpit-context/db": "workspace:*",
@@ -24,6 +23,7 @@
     "@cockpit-context/mailer": "workspace:*",
     "@cockpit-context/repos": "workspace:*",
     "@cockpit-context/runs": "workspace:*",
+    "@hono/node-server": "2.1.11",
     "@modelcontextprotocol/server": "catalog:",
     "@orpc/openapi": "catalog:",
     "@orpc/server": "catalog:",
@@ -38,6 +38,7 @@
   "devDependencies": {
     "@cockpit-context/config": "workspace:*",
     "@types/node": "catalog:",
+    "fast-check": "3.23.2",
     "tsdown": "catalog:",
     "tsx": "catalog:",
     "vitest": "catalog:",
