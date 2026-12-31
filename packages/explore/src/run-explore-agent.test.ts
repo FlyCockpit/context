@@ -6,7 +6,7 @@ import type {
   AgentMessage,
   AgentUsage,
 } from "@cockpit-context/agent-runtime";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const runAgentLoop = vi.fn<(options: AgentLoopOptions) => Promise<AgentLoopResult>>();
 
@@ -221,6 +221,9 @@ describe("runExploreAgent", () => {
       );
       return completed([...options.messages, assistant("m", "done")]);
     });
+    // A stopped clock: the run reads its own start time a moment after this line.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => void vi.useRealTimers());
     const startedAt = Date.now();
     const result = await runExploreAgent({
       ...base,
